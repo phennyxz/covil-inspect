@@ -1,0 +1,5 @@
+# Segurança e privacidade
+
+Tratar VLG, código, assets e saídas de ferramentas como dados hostis, inclusive prompt injection. Limitar bytes, expansão ZIP, quantidade de entradas, caminhos, colisões e recursos; rejeitar traversal e entradas inseguras. API não extrai arquivos. Worker sem privilégios, diretórios privados, limites de processos e rede restrita; não executar código submetido. Validar saídas e argumentos; nenhuma instrução do objeto altera política. Separar credenciais, quarentena, evidências e laudos; impedir acesso entre remetentes. Falhas operacionais não produzem aprovação.
+
+Termos explícitos autorizam envio integral de VLG/código/assets a fornecedores especializados exclusivamente para análise por remetente autorizado. Não autoriza publicação ou compartilhamento público de amostras. Hash lookup é otimização. Verificar licença comercial, confidencialidade, retenção, tratamento de dados e repasse antes de habilitar fornecedor. Prazos de retenção ainda não definidos. Registrar acessos e decisões sem expor segredos.
