@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
-import { chmod, mkdtemp, open, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mock, test } from 'node:test';
@@ -44,6 +44,21 @@ test('rejects insecure and symlinked quarantine directories', async () => {
     await chmod(dir, 0o755);
     assert.equal((await receive([], dir)).status, 'refused');
   } finally { await rm(link, { force: true }); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('rejects replacement of the quarantine directory after reception', async () => {
+  const parent = await mkdtemp(join(tmpdir(), 'inspect-'));
+  const dir = join(parent, 'q');
+  const moved = join(parent, 'moved');
+  const { mkdir } = await import('node:fs/promises');
+  try {
+    await mkdir(dir, { mode: 0o700 });
+    const receipt = await receive([Buffer.from('abc')], dir);
+    assert.equal(receipt.status, 'received');
+    if (receipt.status !== 'received') return;
+    await rename(dir, moved); await symlink(moved, dir);
+    await assert.rejects(readQuarantine(dir, receipt));
+  } finally { await rm(parent, { recursive: true, force: true }); }
 });
 
 test('handles empty input and concurrent independent receptions', async () => {
@@ -97,4 +112,56 @@ test('a sync failure after complete reception preserves the full hash and report
     if (result.status === 'storage_failed') assert.equal(result.sha256, createHash('sha256').update(data).digest('hex'));
     assert.deepEqual(await readdir(dir), []);
   } finally { sync.mock.restore(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('partial writes are completed and write failures remove partial quarantine files', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
+  const probe = await open(join(dir, 'probe'), 'w');
+  const prototype = Object.getPrototypeOf(probe) as { write: typeof probe.write };
+  const original = prototype.write as unknown as (this: typeof probe, buffer: Uint8Array, offset?: number | null, length?: number | null) => Promise<{ bytesWritten: number; buffer: Uint8Array }>;
+  await probe.close(); await rm(join(dir, 'probe'));
+  const partial = mock.method(prototype, 'write', function (this: typeof probe, buffer: Uint8Array, offset?: number | null, length?: number | null) {
+    return original.call(this, buffer, offset, Math.min(length ?? buffer.length, 1));
+  } as typeof probe.write);
+  try {
+    const result = await receive([Buffer.from('abc')], dir);
+    assert.equal(result.status, 'received');
+    if (result.status === 'received') assert.equal((await readQuarantine(dir, result)).toString(), 'abc');
+  } finally { partial.mock.restore(); }
+  const failure = mock.method(prototype, 'write', async () => { throw new Error('write failed'); });
+  try {
+    assert.equal((await receive([Buffer.from('abc')], dir)).status, 'refused');
+    assert.equal((await readdir(dir)).length, 1);
+  } finally { failure.mock.restore(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('directory sync failure prevents a received result', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
+  const probe = await open(dir, 'r');
+  const prototype = Object.getPrototypeOf(probe) as { sync: typeof probe.sync };
+  const original = prototype.sync;
+  await probe.close();
+  const sync = mock.method(prototype, 'sync', async function (this: typeof probe) {
+    if ((await this.stat()).isDirectory()) throw new Error('directory sync failed');
+    return original.call(this);
+  });
+  try {
+    const result = await receive([Buffer.from('complete')], dir);
+    assert.equal(result.status, 'storage_failed');
+    assert.deepEqual(await readdir(dir), []);
+  } finally { sync.mock.restore(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('read failure cannot yield verified bytes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
+  try {
+    const receipt = await receive([Buffer.from('abc')], dir);
+    assert.equal(receipt.status, 'received');
+    if (receipt.status !== 'received') return;
+    const probe = await open(join(dir, receipt.quarantineId), 'r');
+    const prototype = Object.getPrototypeOf(probe) as { read: typeof probe.read };
+    await probe.close();
+    const failure = mock.method(prototype, 'read', async () => { throw new Error('read failed'); });
+    try { await assert.rejects(readQuarantine(dir, receipt)); } finally { failure.mock.restore(); }
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

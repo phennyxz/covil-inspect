@@ -44,3 +44,31 @@ test('retries transport timeouts only up to the configured limit', async () => {
   assert.equal((await new CovilCa(new URL('https://ca.example'), 5, 2, request).lookup(id)).status, 'unavailable');
   assert.equal(calls, 3);
 });
+
+test('definitive HTTP errors and malformed bodies are not retried', async () => {
+  for (const response of [new Response('', { status: 500 }), new Response('{', { status: 200 }), new Response('x'.repeat(16385), { status: 200 })]) {
+    let calls = 0;
+    const result = await new CovilCa(new URL('https://ca.example'), 100, 2, async () => { calls++; return response; }).lookup(id);
+    assert.equal(result.status, 'unavailable');
+    assert.equal(calls, 1);
+  }
+});
+
+test('slow CA response body aborts and retries within the configured budget', async () => {
+  let calls = 0;
+  const request: typeof fetch = async (_url, init) => {
+    calls++;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{'));
+        init?.signal?.addEventListener('abort', () => controller.error(new Error('timeout')), { once: true });
+      },
+    });
+    return new Response(stream);
+  };
+  const guard = setTimeout(() => {}, 1000);
+  try {
+    assert.equal((await new CovilCa(new URL('https://ca.example'), 10, 2, request).lookup(id)).status, 'unavailable');
+    assert.equal(calls, 3);
+  } finally { clearTimeout(guard); }
+});

@@ -3,8 +3,19 @@ import CRC32 from 'crc-32';
 
 export class InvalidZip extends Error {}
 export class ZipLimit extends Error {}
-export interface ZipLimits { maxFiles: number; maxUncompressed: number; maxRatio: number }
-export const DEFAULT_ZIP_LIMITS: ZipLimits = { maxFiles: 4096, maxUncompressed: 256 * 1024 * 1024, maxRatio: 100 };
+export interface ZipLimits { maxFiles: number; maxUncompressed: number; maxRatio: number; maxDepth?: number }
+export const DEFAULT_ZIP_LIMITS: ZipLimits = { maxFiles: 4096, maxUncompressed: 256 * 1024 * 1024, maxRatio: 100, maxDepth: 128 };
+
+function checkExtras(bytes: Buffer, start: number, size: number): void {
+  const end = start + size;
+  for (let pos = start; pos < end;) {
+    if (pos + 4 > end) throw new InvalidZip('truncated extra field');
+    const id = bytes.readUInt16LE(pos), length = bytes.readUInt16LE(pos + 2);
+    if (pos + 4 + length > end) throw new InvalidZip('truncated extra field');
+    if (id === 1) throw new ZipLimit('ZIP64 unsupported');
+    pos += 4 + length;
+  }
+}
 
 function next(zip: ZipFile): Promise<Entry | undefined> {
   return new Promise((resolve, reject) => {
@@ -24,7 +35,8 @@ function streamEntry(zip: ZipFile, entry: Entry): Promise<NodeJS.ReadableStream>
 
 /** Reads payload bytes without extracting to disk. All limits apply as bytes are expanded. */
 export async function readZip(bytes: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIMITS): Promise<Map<string, Buffer>> {
-  if (!Number.isSafeInteger(limits.maxFiles) || limits.maxFiles < 1 || !Number.isSafeInteger(limits.maxUncompressed) || limits.maxUncompressed < 0 || !Number.isFinite(limits.maxRatio) || limits.maxRatio < 1) throw new TypeError('Invalid ZIP limits');
+  const maxDepth = limits.maxDepth ?? 128;
+  if (!Number.isSafeInteger(limits.maxFiles) || limits.maxFiles < 1 || !Number.isSafeInteger(limits.maxUncompressed) || limits.maxUncompressed < 0 || !Number.isFinite(limits.maxRatio) || limits.maxRatio < 1 || !Number.isSafeInteger(maxDepth) || maxDepth < 1) throw new TypeError('Invalid ZIP limits');
   let zip: ZipFile | undefined;
   try {
     let eocd = -1;
@@ -35,6 +47,17 @@ export async function readZip(bytes: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIM
     const count = bytes.readUInt16LE(eocd + 10), centralSize = bytes.readUInt32LE(eocd + 12), centralStart = bytes.readUInt32LE(eocd + 16);
     if (count === 0xffff || centralSize === 0xffffffff || centralStart === 0xffffffff) throw new ZipLimit('ZIP64 unsupported');
     if (bytes.readUInt16LE(eocd + 4) !== 0 || bytes.readUInt16LE(eocd + 6) !== 0 || bytes.readUInt16LE(eocd + 8) !== count || centralStart + centralSize !== eocd) throw new InvalidZip('inconsistent end record');
+    if (count > limits.maxFiles) throw new ZipLimit('file count');
+    let central = centralStart;
+    for (let index = 0; index < count; index++) {
+      if (central + 46 > eocd || bytes.readUInt32LE(central) !== 0x02014b50) throw new InvalidZip('central directory record');
+      const nameLength = bytes.readUInt16LE(central + 28), extraLength = bytes.readUInt16LE(central + 30), commentLength = bytes.readUInt16LE(central + 32);
+      const end = central + 46 + nameLength + extraLength + commentLength;
+      if (end > eocd || bytes.readUInt16LE(central + 34) !== 0) throw new InvalidZip('central directory bounds');
+      checkExtras(bytes, central + 46 + nameLength, extraLength);
+      central = end;
+    }
+    if (central !== eocd) throw new InvalidZip('central directory size');
     zip = await openZip(bytes);
     if (zip.entryCount > limits.maxFiles) throw new ZipLimit('file count');
     const result = new Map<string, Buffer>();
@@ -50,6 +73,7 @@ export async function readZip(bytes: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIM
       try { name = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(entry.fileNameRaw); }
       catch { throw new InvalidZip('invalid UTF-8'); }
       const parts = name.split('/');
+      if (parts.length > maxDepth) throw new ZipLimit('path depth');
       if (!name || name.includes('\\') || name.includes('\0') || name.startsWith('/') || /^[A-Za-z]:/.test(name) || parts.some(p => !p || p === '.' || p === '..')) throw new InvalidZip('unsafe path');
       const key = name.normalize('NFC').toLowerCase();
       if (result.has(name) || portable.has(key)) throw new InvalidZip('path collision');
@@ -66,12 +90,18 @@ export async function readZip(bytes: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIM
       const start = offset + 30 + n + x, end = start + entry.compressedSize;
       if (bytes.readUInt16LE(offset + 4) !== entry.versionNeededToExtract || localFlags !== entry.generalPurposeBitFlag || localMethod !== entry.compressionMethod || bytes.readUInt16LE(offset + 10) !== entry.lastModFileTime || bytes.readUInt16LE(offset + 12) !== entry.lastModFileDate || end > centralStart || !bytes.subarray(offset + 30, offset + 30 + n).equals(entry.fileNameRaw)) throw new InvalidZip('inconsistent local header');
       if (!(localFlags & 8) && (bytes.readUInt32LE(offset + 14) !== entry.crc32 || bytes.readUInt32LE(offset + 18) !== entry.compressedSize || bytes.readUInt32LE(offset + 22) !== entry.uncompressedSize)) throw new InvalidZip('inconsistent local sizes');
+      checkExtras(bytes, offset + 30 + n, x);
       let rangeEnd = end;
       if (localFlags & 8) {
-        let descriptor = end;
-        if (descriptor + 4 <= bytes.length && bytes.readUInt32LE(descriptor) === 0x08074b50) descriptor += 4;
-        if (descriptor + 12 > bytes.length || bytes.readUInt32LE(descriptor) !== entry.crc32 || bytes.readUInt32LE(descriptor + 4) !== entry.compressedSize || bytes.readUInt32LE(descriptor + 8) !== entry.uncompressedSize) throw new InvalidZip('invalid data descriptor');
-        rangeEnd = descriptor + 12;
+        for (const [field, expected] of [[14, entry.crc32], [18, entry.compressedSize], [22, entry.uncompressedSize]] as const) {
+          const value = bytes.readUInt32LE(offset + field);
+          if (value !== 0 && value !== expected) throw new InvalidZip('inconsistent local descriptor fields');
+        }
+        const matches = (pos: number) => pos + 12 <= centralStart && bytes.readUInt32LE(pos) === entry.crc32 && bytes.readUInt32LE(pos + 4) === entry.compressedSize && bytes.readUInt32LE(pos + 8) === entry.uncompressedSize;
+        const unsigned = matches(end);
+        const signed = end + 4 <= centralStart && bytes.readUInt32LE(end) === 0x08074b50 && matches(end + 4);
+        if (unsigned === signed) throw new InvalidZip('invalid or ambiguous data descriptor');
+        rangeEnd = end + (signed ? 16 : 12);
       }
       if (rangeEnd > centralStart) throw new InvalidZip('entry overlaps central directory');
       if (ranges.some(([a, b]) => offset < b && rangeEnd > a)) throw new InvalidZip('overlapping entries');

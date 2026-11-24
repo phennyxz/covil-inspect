@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -89,6 +89,12 @@ test('ZIP limits apply to count, expanded bytes and ratio', async () => {
   await assert.rejects(readZip(bomb, { maxFiles: 10, maxUncompressed: 20000, maxRatio: 2 }));
 });
 
+test('ZIP accepts 4096 files and treats one extra file as a limit', async () => {
+  const entries: Array<[string, Buffer]> = Array.from({ length: 4097 }, (_, i) => [`f${i.toString().padStart(4, '0')}`, Buffer.alloc(0)]);
+  assert.equal((await readZip(buildZip(entries.slice(0, 4096)))).size, 4096);
+  await assert.rejects(readZip(buildZip(entries)), /file count/);
+});
+
 test('ZIP rejects unaccounted bytes before local records and before central directory', async () => {
   const original = buildZip([['a', Buffer.from('x')]]);
   const cd = original.readUInt32LE(original.length - 6);
@@ -99,6 +105,62 @@ test('ZIP rejects unaccounted bytes before local records and before central dire
   const gap = Buffer.concat([original.subarray(0, cd), Buffer.from('x'), original.subarray(cd)]);
   gap.writeUInt32LE(cd + 1, gap.length - 6);
   await assert.rejects(readZip(gap), /unaccounted ZIP data/);
+});
+
+test('independent Game Spec package and OpenSSL signature interoperate', async () => {
+  const bytes = await readFile('test/fixtures/game-spec-signed.vlg');
+  const files = await readZip(bytes);
+  assert.equal(validateSdp(files).signature?.keyId, keyId);
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
+  try {
+    const result = await ingest([bytes], dir, ca());
+    assert.equal(result.status, 'ready', JSON.stringify(result));
+    if (result.status === 'ready') assert.equal(result.evidence?.keyId, keyId);
+    files.set('index.html', Buffer.from('tampered'));
+    assert.equal((await ingest([buildZip([...files])], dir, ca())).status, 'rejected');
+    files.set('index.html', (await readZip(bytes)).get('index.html')!);
+    files.set('integrity.json', Buffer.concat([files.get('integrity.json')!, Buffer.from('\n')]));
+    const altered = await ingest([buildZip([...files])], dir, ca());
+    assert.equal(altered.status, 'rejected');
+    assert.equal(altered.reason, 'signature_invalid');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('bounded deterministic mutations never escape ZIP validation', async () => {
+  const original = buildZip([['a', Buffer.from('hello')], ['b', Buffer.from('world')]]);
+  let state = 0x125ab123;
+  for (let i = 0; i < 512; i++) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    const mutated = Buffer.from(original);
+    const index = state % mutated.length;
+    mutated[index] = mutated[index]! ^ (1 << (state % 8));
+    try { await readZip(mutated); } catch (error) { assert.ok(error instanceof Error); }
+  }
+});
+
+test('ZIP enforces depth as operational limit and checks central record size', async () => {
+  await assert.rejects(readZip(buildZip([['a/b/c', Buffer.from('x')]]), { maxFiles: 10, maxUncompressed: 100, maxRatio: 100, maxDepth: 2 }), /path depth/);
+  const zip = buildZip([['a', Buffer.from('x')]]);
+  zip.writeUInt16LE(0, zip.length - 14);
+  zip.writeUInt16LE(0, zip.length - 12);
+  await assert.rejects(readZip(zip), /central directory size/);
+});
+
+test('validates signed and unsigned data descriptors and rejects inconsistencies', async () => {
+  for (const signed of [false, true]) {
+    const source = buildZip([['a', Buffer.from('hello')]]);
+    const central = source.readUInt32LE(source.length - 6);
+    const descriptor = Buffer.alloc(signed ? 16 : 12);
+    const p = signed ? 4 : 0;
+    if (signed) descriptor.writeUInt32LE(0x08074b50);
+    source.copy(descriptor, p, 14, 26);
+    const zip = Buffer.concat([source.subarray(0, central), descriptor, source.subarray(central)]);
+    zip.writeUInt16LE(0x808, 6); zip.writeUInt16LE(0x808, central + descriptor.length + 8);
+    zip.fill(0, 14, 26); zip.writeUInt32LE(central + descriptor.length, zip.length - 6);
+    assert.equal((await readZip(zip)).get('a')?.toString(), 'hello');
+    zip[central + p] = zip[central + p]! ^ 1;
+    await assert.rejects(readZip(zip), /descriptor/);
+  }
 });
 
 test('incomplete or invalid validation never yields ready', async () => {
@@ -136,8 +198,12 @@ test('signed VLG passes complete ingestion and original bytes remain in quaranti
       assert.equal(result.receipt.sha256, createHash('sha256').update(bytes).digest('hex'));
       assert.deepEqual(await readQuarantine(dir, result.receipt), bytes);
       assert.equal(result.evidence?.keyId, keyId);
+      assert.equal(result.evidence?.declaredCreatorId, 'subject:test');
       assert.deepEqual(result.skipped, []);
     }
+    const differentSubject = await ingest([bytes], dir, { lookup: async () => ({ status: 'found', state: 'active', subjectId: 'subject:other', publicKey: createPublicKey(privateKey) }) });
+    assert.equal(differentSubject.status, 'ready');
+    if (differentSubject.status === 'ready') assert.deepEqual([differentSubject.evidence?.declaredCreatorId, differentSubject.evidence?.subjectId], ['subject:test', 'subject:other']);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
