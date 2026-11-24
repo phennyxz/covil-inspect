@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -16,6 +16,35 @@ test('preserves and hashes exact bytes, including at the limit', async () => {
     assert.deepEqual(await readFile(join(dir, result.quarantineId)), bytes);
     assert.equal(result.sha256, createHash('sha256').update(bytes).digest('hex'));
     assert.equal((await stat(join(dir, result.quarantineId))).mode & 0o777, 0o600);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('rejects insecure and symlinked quarantine directories', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
+  const link = `${dir}-link`;
+  try {
+    await symlink(dir, link);
+    assert.equal((await receive([], link)).status, 'refused');
+    await chmod(dir, 0o755);
+    assert.equal((await receive([], dir)).status, 'refused');
+  } finally { await rm(link, { force: true }); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('handles empty input and concurrent independent receptions', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
+  try {
+    const results = await Promise.all([receive([], dir, 0), receive([Buffer.from('a')], dir), receive([Buffer.from('b')], dir)]);
+    assert.ok(results.every(result => result.status === 'received'));
+    const ids = results.flatMap(result => result.status === 'received' ? [result.quarantineId] : []);
+    assert.equal(new Set(ids).size, 3);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('reports invalid chunks as internal errors', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
+  try {
+    assert.deepEqual(await receive(['bad'] as unknown as Uint8Array[], dir), { status: 'refused', reason: 'internal_error' });
+    assert.deepEqual(await readdir(dir), []);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

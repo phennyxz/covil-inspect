@@ -1,0 +1,41 @@
+import { strict as assert } from 'node:assert';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import { CovilCa } from '../src/covil-ca.js';
+
+const raw = Buffer.from('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a', 'hex');
+const id = `ed25519-sha256:${createHash('sha256').update(raw).digest('hex')}`;
+function dto(state: string) { return { schemaVersion: '1', identity: { id: 'subject:test', kind: 'individual', verification: 'not-document-verified' }, key: { id, algorithm: 'Ed25519', publicKey: raw.toString('base64url'), state, revision: 1 }, binding: { subjectId: 'subject:test', proofMethod: 'ed25519-challenge', provedAt: '2026-01-01T00:00:00.000Z' }, history: [] }; }
+
+test('resolves CA states and preserves the requested key identifier', async () => {
+  for (const state of ['active', 'suspended', 'revoked']) {
+    const request: typeof fetch = async url => { assert.match(String(url), /\/v1\/keys\/ed25519-sha256/); return Response.json(dto(state)); };
+    const result = await new CovilCa(new URL('https://ca.example'), 100, 2, request).lookup(id);
+    assert.equal(result.status, 'found');
+    if (result.status === 'found') assert.equal(result.state, state);
+  }
+});
+
+test('handles unknown keys, inconsistent answers and bounded retries', async () => {
+  let calls = 0;
+  const request: typeof fetch = async () => { calls++; return calls < 3 ? new Response('', { status: 503 }) : Response.json(dto('active')); };
+  assert.equal((await new CovilCa(new URL('https://ca.example'), 100, 2, request).lookup(id)).status, 'found');
+  assert.equal(calls, 3);
+  assert.equal((await new CovilCa(new URL('https://ca.example'), 100, 2, async () => Response.json({ schemaVersion: '1', error: { code: 'key_not_found' } }, { status: 404 })).lookup(id)).status, 'unknown');
+  assert.equal((await new CovilCa(new URL('https://ca.example'), 100, 2, async () => new Response('', { status: 404 })).lookup(id)).status, 'unavailable');
+  assert.equal((await new CovilCa(new URL('https://ca.example'), 100, 2, async () => Response.json({ ...dto('active'), key: {} })).lookup(id)).status, 'unavailable');
+});
+
+test('retries transport timeouts only up to the configured limit', async () => {
+  let calls = 0;
+  const request: typeof fetch = async (_url, init) => {
+    calls++;
+    return new Promise((_resolve, reject) => {
+      const signal = init?.signal;
+      const guard = setTimeout(() => reject(new Error('abort was not delivered')), 1000);
+      signal?.addEventListener('abort', () => { clearTimeout(guard); reject(new Error('timeout')); }, { once: true });
+    });
+  };
+  assert.equal((await new CovilCa(new URL('https://ca.example'), 5, 2, request).lookup(id)).status, 'unavailable');
+  assert.equal(calls, 3);
+});
