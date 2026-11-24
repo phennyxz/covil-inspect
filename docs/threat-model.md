@@ -12,9 +12,9 @@ Ativos: pacote original e hashes, dados privados dos remetentes, credenciais do 
 | Intenções difusas ou comportamento incoerente | Comparação do propósito e manifesto com o comportamento identificável |
 | APIs indevidas, fuga do host, exfiltração | Regras estáticas e futura análise dinâmica, política deny-by-default |
 | Prompt injection no conteúdo do pacote | Tratar código e metadados como dados, sem ferramentas/segredos ao modelo |
-| Falsos positivos por IA | Decisão baseada em evidências, revisão para indícios não confirmados |
+| Falsos positivos por IA | Decisão baseada em evidências, revisão pelo host para questões elegíveis; suspeita material não esclarecida implica rejeição |
 | Serviços CA/IA indisponíveis | Falha inconclusiva, não aprovação implícita |
-| Execução hostil | Nenhuma antes de HOM-005; isolamento especializado descartável |
+| Execução hostil | Nenhuma execução no pipeline obrigatório; eventual execução pelo host ou inspetor dinâmico opcional exige isolamento especializado descartável |
 | Exaustão de custos, CPU, memória ou tokens | Quotas, orçamentos, timeouts, idempotência |
 | Falsificação de relatório | Proveniência e hashes; assinatura própria somente em HOM-006 |
 
