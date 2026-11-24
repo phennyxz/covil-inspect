@@ -1,6 +1,6 @@
 # HOM-001 — Contrato conceitual de relatório v0.1
 
-O JSON de inspeção será produzido por etapa futura; o exemplo não é resultado real nem documento assinado. O relatório está ligado ao SHA-256 dos bytes exatos do VLG, à política versionada e às evidências. Um pacote alterado exige novo resultado. HOM-006 deverá definir serialização canônica, assinatura com domínio separado, vínculo da chave institucional à CA e rotação/revogação.
+O JSON de inspeção será produzido por etapa futura; o exemplo não é resultado real nem documento assinado. O relatório está ligado ao SHA-256 dos bytes exatos do VLG, à política versionada e às evidências. Um pacote alterado exige novo resultado. HOM-006 utiliza assinatura nativa SDP do inventário do pacote de resultado, com identidade institucional na CA; ver ADR 0004.
 
 ```json
 {
@@ -38,8 +38,7 @@ O JSON de inspeção será produzido por etapa futura; o exemplo não é resulta
   "evidence": [{"id": "evidence-1", "sha256": "<sha256 da evidência>"}],
   "tools": [],
   "model": null,
-  "limitations": ["Análise dinâmica não executada"],
-  "signature": null
+  "limitations": ["Análise dinâmica não executada"]
 }
 ```
 
@@ -48,3 +47,5 @@ analysisStatus: completed | partial | failed. verdict: approved | rejected | rev
 O relatório não altera a assinatura de desenvolvedor nem substitui autorização externa do distribuidor definida na ADR 0009 da COVIL Game Spec.
 
 HOM-005 encerra a inspeção e entrega parecer, evidências, limitações e recomendações ao host. review_required indica questão passível de revisão humana; undetermined indica insuficiência operacional ou técnica. Rejeição por suspeita material não esclarecida permanece rejeição. O host registra revisão e decisão em documento separado vinculado ao hash do pacote e do parecer; não modifica o parecer original. Análise dinâmica opcional não executada deve ser declarada e impede aprovação quando obrigatória pela política.
+
+O report.json integra o SDP de resultado; a assinatura fica exclusivamente no signature.json nativo do SDP. O perfil org.covil.inspect é autenticado pelo inventário. O objeto original é referenciado por SHA-256, não duplicado.

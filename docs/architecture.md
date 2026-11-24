@@ -27,3 +27,6 @@ Nenhuma etapa não executada pode ser reportada como concluída. O parecer autom
 
 ## Vinculação
 packageSha256 = SHA-256 de todos os bytes exatos do ZIP recebido; integritySha256 = SHA-256 dos bytes exatos de integrity.json após leitura segura. O relatório registra versão e SHA-256 da política, ferramentas, prompt/modelo usados, hora e hashes de evidências. Cache exige pacote e política idênticos, ferramentas compatíveis e estado de confiança ainda válido.
+
+## Transporte de resultados (HOM-006/007)
+O resultado é um SDP assinado, perfil org.covil.inspect, versão proposta 0.1. API REST transporta e gerencia inspeções; não substitui o artefato portável. Ver ADR 0004.
