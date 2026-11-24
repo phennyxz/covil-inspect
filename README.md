@@ -11,3 +11,8 @@ Baseline policy: confirmed intentional obfuscation, uninspectable code, undeclar
 See the canonical contracts: [SDP](https://github.com/phennyxz/SDP-Self-Declared-Digital-Package-Standard), [COVIL Game Spec](https://github.com/phennyxz/covil-game-spec), [COVIL CA](https://github.com/phennyxz/covil_ca).
 
 Human-assisted review and distribution authorization belong to the distributor. Inspect issues automated evidence-backed opinions; dynamic automated inspection is an optional future extension.
+
+## MVP baseline
+SDP/VLG validation; Ed25519 and COVIL CA; ClamAV; YARA; OSV-Scanner; Gitleaks; Retire.js; Semgrep CE with compatible rules; AST and COVIL capability checks; textual content heuristics; evidence consolidation; Gemini as final inspector. VirusTotal is optional and disabled until commercially licensed.
+
+Input: VLG. Output: signed SDP returned to the submitter. No GitHub integration, build or publishing. Two scale-to-zero Cloud Run services (API and worker); local CLI tools share the worker container. See [pipeline](docs/hom-003-004-inspection-pipeline.md) and [implementation plan](docs/mvp-implementation.md).

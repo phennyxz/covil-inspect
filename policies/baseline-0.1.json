@@ -50,21 +50,23 @@
       "evidence": "operational"
     },
     {
-      "id": "unresolved_material_suspicion",
-      "decision": "reject",
-      "evidence": "substantiated_material_concern_after_bounded_clarification"
-    },
-    {
       "id": "human_review_eligible",
       "decision": "review_required",
       "evidence": "documented_question_without_rejection_trigger"
+    },
+    {
+      "id": "unsupported_scope_or_exhausted_coverage",
+      "decision": "undetermined",
+      "evidence": "documented_limitation_without_established_rejection"
     }
   ],
   "mvp": {
     "dynamicAnalysis": "not_executed",
     "purpose": "administrative_review_only",
     "humanReviewOwner": "distributor",
-    "dynamicAnalysisRequired": false
+    "dynamicAnalysisRequired": false,
+    "maxAdditionalToolAnalyses": 3,
+    "virusTotalEnabled": false
   },
   "notes": [
     "This policy is separate from open SDP and VLG conformance.",
