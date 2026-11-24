@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "0.1",
+  "id": "covil-inspect/baseline",
+  "version": "0.1",
+  "status": "proposal",
+  "principles": {
+    "failClosedOnMandatoryCheckError": true,
+    "aiCannotApprove": true,
+    "automaticDeveloperBan": false
+  },
+  "rules": [
+    {
+      "id": "integrity_invalid",
+      "decision": "reject",
+      "evidence": "deterministic"
+    },
+    {
+      "id": "invalid_required_signature",
+      "decision": "reject",
+      "evidence": "cryptographic"
+    },
+    {
+      "id": "undeclared_capability",
+      "decision": "reject",
+      "evidence": "confirmed"
+    },
+    {
+      "id": "intentional_obfuscation",
+      "decision": "reject",
+      "evidence": "confirmed"
+    },
+    {
+      "id": "uninspectable_code",
+      "decision": "reject",
+      "evidence": "confirmed"
+    },
+    {
+      "id": "diffuse_or_incoherent_purpose",
+      "decision": "reject",
+      "evidence": "confirmed"
+    },
+    {
+      "id": "host_escape",
+      "decision": "reject",
+      "evidence": "confirmed"
+    },
+    {
+      "id": "unconfirmed_suspicion",
+      "decision": "review_required",
+      "evidence": "unconfirmed"
+    },
+    {
+      "id": "mandatory_check_unavailable",
+      "decision": "undetermined",
+      "evidence": "operational"
+    }
+  ],
+  "mvp": {
+    "dynamicAnalysis": "not_executed",
+    "purpose": "administrative_review_only"
+  },
+  "notes": [
+    "This policy is separate from open SDP and VLG conformance.",
+    "Minification alone does not constitute obfuscation.",
+    "The distributor alone determines publication."
+  ]
+}
