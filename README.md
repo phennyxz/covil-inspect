@@ -1,11 +1,7 @@
 # COVIL Inspect
 
-Independent security, transparency and compliance inspection for SDP-backed COVIL VLG game packages.
+Serviço independente de inspeção automatizada de jogos COVIL. Recebe VLG e devolve laudo SDP assinado ao remetente. Não compila, publica, homologa ou autoriza distribuição. Jogai e outros distribuidores tomam suas próprias decisões.
 
-**Status: HOM-001 — architecture and contract design. No operational inspection service or approval authority yet.**
+Estado: especificação do MVP; implementação e validação operacional pendentes.
 
-The project will validate package integrity and VLG contracts, analyze source code with deterministic checks and Vertex AI/Gemini, and produce evidence-backed reports bound to the SHA-256 of the exact package bytes. Inspection findings do not independently authorize distribution. The developer-signed VLG is preserved, and any distributor authorization remains a separate external envelope under COVIL Game Spec ADR 0009.
-
-Baseline policy: confirmed intentional obfuscation, uninspectable code, undeclared capabilities or diffuse/incoherent functional intent lead to package rejection. Minification alone is not necessarily obfuscation. Gemini has no publishing or final-approval authority. Rejected packages do not automatically ban developer accounts.
-
-See the canonical contracts: [SDP](https://github.com/phennyxz/SDP-Self-Declared-Digital-Package-Standard), [COVIL Game Spec](https://github.com/phennyxz/covil-game-spec), [COVIL CA](https://github.com/phennyxz/covil_ca).
+[Arquitetura](docs/architecture.md) · [Inspeção](docs/inspection.md) · [Política](docs/policy.md) · [Laudo](docs/report.md) · [API](docs/api.md) · [Segurança](docs/security.md) · [Implementação](docs/implementation.md)
