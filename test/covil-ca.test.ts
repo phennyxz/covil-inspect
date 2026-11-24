@@ -5,7 +5,7 @@ import { CovilCa } from '../src/covil-ca.js';
 
 const raw = Buffer.from('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a', 'hex');
 const id = `ed25519-sha256:${createHash('sha256').update(raw).digest('hex')}`;
-function dto(state: string) { return { schemaVersion: '1', identity: { id: 'subject:test', kind: 'individual', verification: 'not-document-verified' }, key: { id, algorithm: 'Ed25519', publicKey: raw.toString('base64url'), state, revision: 1 }, binding: { subjectId: 'subject:test', proofMethod: 'ed25519-challenge', provedAt: '2026-01-01T00:00:00.000Z' }, history: [] }; }
+function dto(state: string) { const at = '2026-01-01T00:00:00.000Z'; const history = [{ revision: 1, state: 'active', at }]; if (state !== 'active') history.push({ revision: 2, state, at }); return { schemaVersion: '1', identity: { id: 'subject:test', kind: 'individual', verification: 'not-document-verified' }, key: { id, algorithm: 'Ed25519', publicKey: raw.toString('base64url'), state, revision: history.length }, binding: { subjectId: 'subject:test', proofMethod: 'ed25519-challenge', provedAt: at }, history }; }
 
 test('resolves CA states and preserves the requested key identifier', async () => {
   for (const state of ['active', 'suspended', 'revoked']) {
@@ -24,6 +24,11 @@ test('handles unknown keys, inconsistent answers and bounded retries', async () 
   assert.equal((await new CovilCa(new URL('https://ca.example'), 100, 2, async () => Response.json({ schemaVersion: '1', error: { code: 'key_not_found' } }, { status: 404 })).lookup(id)).status, 'unknown');
   assert.equal((await new CovilCa(new URL('https://ca.example'), 100, 2, async () => new Response('', { status: 404 })).lookup(id)).status, 'unavailable');
   assert.equal((await new CovilCa(new URL('https://ca.example'), 100, 2, async () => Response.json({ ...dto('active'), key: {} })).lookup(id)).status, 'unavailable');
+  const wrong = dto('active');
+  wrong.key.publicKey = Buffer.alloc(32, 1).toString('base64url');
+  assert.equal((await new CovilCa(new URL('https://ca.example'), 100, 2, async () => Response.json(wrong)).lookup(id)).status, 'unavailable');
+  const prefixed: typeof fetch = async url => { assert.match(String(url), /\/proxy\/v1\/keys\//); return Response.json(dto('active')); };
+  assert.equal((await new CovilCa(new URL('https://ca.example/proxy'), 100, 2, prefixed).lookup(id)).status, 'found');
 });
 
 test('retries transport timeouts only up to the configured limit', async () => {

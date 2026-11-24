@@ -6,6 +6,19 @@ export type KeyLookup =
 
 const keyIdPattern = /^ed25519-sha256:[0-9a-f]{64}$/;
 const asObject = (x: unknown): Record<string, unknown> | undefined => x !== null && typeof x === 'object' && !Array.isArray(x) ? x as Record<string, unknown> : undefined;
+function validHistory(history: unknown, revision: unknown, state: unknown, provedAt: unknown): boolean {
+  if (!Array.isArray(history) || history.length < 1 || history.length > 3 || revision !== history.length || typeof provedAt !== 'string') return false;
+  let previousState = '', previousTime = '';
+  for (let index = 0; index < history.length; index++) {
+    const event = asObject(history[index]);
+    const timestamp = event?.at;
+    if (!event || event.revision !== index + 1 || typeof timestamp !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(timestamp) || !Number.isFinite(Date.parse(timestamp)) || new Date(timestamp).toISOString() !== timestamp || timestamp < previousTime ||
+        (index === 0 ? event.state !== 'active' || timestamp !== provedAt : !(previousState === 'active' && (event.state === 'suspended' || event.state === 'revoked') || previousState === 'suspended' && event.state === 'revoked'))) return false;
+    previousState = event.state as string;
+    previousTime = timestamp;
+  }
+  return previousState === state;
+}
 
 /** The CA is authoritative for this lookup; invalid or inconsistent answers fail closed. */
 export class CovilCa {
@@ -16,7 +29,9 @@ export class CovilCa {
 
   async lookup(keyId: string): Promise<KeyLookup> {
     if (!keyIdPattern.test(keyId)) return { status: 'unknown' };
-    const url = new URL(`/v1/keys/${encodeURIComponent(keyId)}`, this.baseUrl);
+    const base = new URL(this.baseUrl);
+    if (!base.pathname.endsWith('/')) base.pathname += '/';
+    const url = new URL(`v1/keys/${encodeURIComponent(keyId)}`, base);
     for (let attempt = 0; attempt <= this.retries; attempt++) {
       try {
         const response = await this.request(url, { redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs), headers: { accept: 'application/json' } });
@@ -37,8 +52,9 @@ export class CovilCa {
         if (data?.schemaVersion !== '1' || key?.id !== keyId || key.algorithm !== 'Ed25519' ||
             typeof key.publicKey !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(key.publicKey) ||
             !['active', 'suspended', 'revoked'].includes(String(key.state)) ||
-            typeof identity?.id !== 'string' || identity.kind !== 'individual' || identity.verification !== 'not-document-verified' ||
-            binding?.subjectId !== identity.id || binding.proofMethod !== 'ed25519-challenge') return { status: 'unavailable' };
+            typeof identity?.id !== 'string' || !identity.id || typeof identity.kind !== 'string' || !identity.kind ||
+            typeof identity.verification !== 'string' || !identity.verification || binding?.subjectId !== identity.id ||
+            typeof binding.proofMethod !== 'string' || !binding.proofMethod || !validHistory(data.history, key.revision, key.state, binding.provedAt)) return { status: 'unavailable' };
         const raw = Buffer.from(key.publicKey, 'base64url');
         if (raw.length !== 32 || raw.toString('base64url') !== key.publicKey || `ed25519-sha256:${createHash('sha256').update(raw).digest('hex')}` !== keyId) return { status: 'unavailable' };
         return { status: 'found', state: key.state as 'active' | 'suspended' | 'revoked', subjectId: identity.id,

@@ -2,7 +2,7 @@
 
 Serviço independente de inspeção automatizada de jogos COVIL. Recebe VLG e devolve laudo SDP assinado ao remetente. Não compila, publica, homologa ou autoriza distribuição. Jogai e outros distribuidores tomam suas próprias decisões.
 
-Estado: especificação do MVP; implementação e validação operacional pendentes.
+Estado: HOM-002 implementada para validação técnica, com quarentena local Linux e testes usando CA simulada; integração real e validação operacional permanecem pendentes. As etapas posteriores do MVP ainda não estão implementadas.
 
 [Arquitetura](docs/architecture.md) · [Inspeção](docs/inspection.md) · [Política](docs/policy.md) · [Laudo](docs/report.md) · [API](docs/api.md) · [Segurança](docs/security.md) · [Implementação](docs/implementation.md)
 

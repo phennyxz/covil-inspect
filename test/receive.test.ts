@@ -1,10 +1,10 @@
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
-import { chmod, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, open, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
-import { receive } from '../src/receive.js';
+import { mock, test } from 'node:test';
+import { readQuarantine, receive } from '../src/receive.js';
 
 test('preserves and hashes exact bytes, including at the limit', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
@@ -14,8 +14,24 @@ test('preserves and hashes exact bytes, including at the limit', async () => {
     assert.equal(result.status, 'received');
     if (result.status !== 'received') return;
     assert.deepEqual(await readFile(join(dir, result.quarantineId)), bytes);
+    assert.deepEqual(await readQuarantine(dir, result), bytes);
     assert.equal(result.sha256, createHash('sha256').update(bytes).digest('hex'));
     assert.equal((await stat(join(dir, result.quarantineId))).mode & 0o777, 0o600);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('anchored read detects tampering and replacement', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
+  try {
+    const receipt = await receive([Buffer.from('original')], dir);
+    assert.equal(receipt.status, 'received');
+    if (receipt.status !== 'received') return;
+    const path = join(dir, receipt.quarantineId);
+    await writeFile(path, 'tampered');
+    await assert.rejects(readQuarantine(dir, receipt));
+    await rm(path);
+    await symlink('/dev/null', path);
+    await assert.rejects(readQuarantine(dir, receipt));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -65,4 +81,20 @@ test('reports storage failure without returning a hash', async () => {
     await writeFile(path, 'x');
     assert.deepEqual(await receive([Buffer.from('data')], path), { status: 'refused', reason: 'storage_failure' });
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a sync failure after complete reception preserves the full hash and reports storage failure', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
+  const probe = await open(join(dir, 'probe'), 'w');
+  const prototype = Object.getPrototypeOf(probe) as { sync: () => Promise<void> };
+  await probe.close();
+  await rm(join(dir, 'probe'));
+  const sync = mock.method(prototype, 'sync', async () => { throw new Error('simulated sync failure'); });
+  try {
+    const data = Buffer.from('complete');
+    const result = await receive([data], dir);
+    assert.equal(result.status, 'storage_failed');
+    if (result.status === 'storage_failed') assert.equal(result.sha256, createHash('sha256').update(data).digest('hex'));
+    assert.deepEqual(await readdir(dir), []);
+  } finally { sync.mock.restore(); await rm(dir, { recursive: true, force: true }); }
 });

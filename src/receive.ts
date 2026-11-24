@@ -7,7 +7,8 @@ export const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 
 type Refusal = 'input_limit' | 'interrupted' | 'storage_failure' | 'internal_error';
 export type Reception =
-  | { status: 'received'; sha256: string; size: number; quarantineId: string }
+  | { status: 'received'; sha256: string; size: number; quarantineId: string; device: string; inode: string }
+  | { status: 'storage_failed'; reason: 'storage_failure'; sha256: string; size: number; cleanupErrors?: string[] }
   | { status: 'refused'; reason: Refusal; cleanupErrors?: string[] };
 
 // Linux /proc/self/fd gives an anchored directory handle in the absence of openat in Node.
@@ -48,6 +49,7 @@ export async function receive(
   let created = false;
   let reason: Refusal | undefined;
   let result: Reception | undefined;
+  let completedInput: { sha256: string; size: number } | undefined;
   const cleanupErrors: string[] = [];
   try {
     try { file = await open(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600); created = true; }
@@ -73,12 +75,15 @@ export async function receive(
         }
       } catch { reason = 'interrupted'; }
       if (!reason) {
+        completedInput = { sha256: hash.digest('hex'), size };
         try {
           await file.sync();
+          const identity = await file.stat({ bigint: true });
+          if (!identity.isFile() || identity.size !== BigInt(size)) throw new Error('Quarantine file changed');
           await file.close();
           file = undefined;
           await dir.sync();
-          result = { status: 'received', sha256: hash.digest('hex'), size, quarantineId: id };
+          result = { status: 'received', ...completedInput, quarantineId: id, device: String(identity.dev), inode: String(identity.ino) };
         } catch { reason = 'storage_failure'; }
       }
     }
@@ -96,6 +101,34 @@ export async function receive(
   } finally {
     try { await dir.close(); } catch { cleanupErrors.push('directory_close'); }
   }
+  if (completedInput && (!result || cleanupErrors.length)) return { status: 'storage_failed', reason: 'storage_failure', ...completedInput, ...(cleanupErrors.length ? { cleanupErrors } : {}) };
   if (cleanupErrors.length) return { status: 'refused', reason: 'storage_failure', cleanupErrors };
   return result ?? { status: 'refused', reason: reason ?? 'internal_error' };
+}
+
+/** Read only through the anchored directory, and return only the bytes verified against the receipt. */
+export async function readQuarantine(directory: string, receipt: Extract<Reception, { status: 'received' }>, maxBytes = DEFAULT_MAX_BYTES): Promise<Buffer> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(receipt.quarantineId) ||
+      !/^[0-9a-f]{64}$/.test(receipt.sha256) || !Number.isSafeInteger(receipt.size) || receipt.size < 0 ||
+      !Number.isSafeInteger(maxBytes) || maxBytes < receipt.size) throw new Error('Invalid quarantine receipt');
+  const dir = await openPrivateDirectory(directory);
+  try {
+    const file = await open(`/proc/self/fd/${dir.fd}/${receipt.quarantineId}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = await file.stat({ bigint: true });
+      if (!info.isFile() || String(info.dev) !== receipt.device || String(info.ino) !== receipt.inode || info.size !== BigInt(receipt.size) ||
+          info.uid !== BigInt(process.getuid!()) || (info.mode & 0o077n) !== 0n) throw new Error('Quarantine identity mismatch');
+      const output = Buffer.alloc(receipt.size);
+      let offset = 0;
+      while (offset < output.length) {
+        const { bytesRead } = await file.read(output, offset, output.length - offset, offset);
+        if (!bytesRead) throw new Error('Quarantine file truncated');
+        offset += bytesRead;
+      }
+      const after = await file.stat({ bigint: true });
+      if (after.size !== info.size || after.mtimeNs !== info.mtimeNs || after.ctimeNs !== info.ctimeNs ||
+          createHash('sha256').update(output).digest('hex') !== receipt.sha256) throw new Error('Quarantine integrity mismatch');
+      return output;
+    } finally { await file.close(); }
+  } finally { await dir.close(); }
 }
