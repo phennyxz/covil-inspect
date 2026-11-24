@@ -35,8 +35,8 @@ export class CovilCa {
     for (let attempt = 0; attempt <= this.retries; attempt++) {
       try {
         const response = await this.request(url, { redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs), headers: { accept: 'application/json' } });
-        if (response.status === 429 || response.status >= 500) continue;
-        if ((response.status !== 200 && response.status !== 404) || !response.body) return { status: 'unavailable' };
+        if (response.status === 429 || response.status === 502 || response.status === 503 || response.status === 504) { await response.body?.cancel(); continue; }
+        if ((response.status !== 200 && response.status !== 404) || !response.body) { await response.body?.cancel(); return { status: 'unavailable' }; }
         const chunks: Uint8Array[] = [];
         let size = 0;
         for await (const chunk of response.body) {

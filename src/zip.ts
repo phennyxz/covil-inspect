@@ -64,7 +64,7 @@ export async function readZip(bytes: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIM
       const localFlags = bytes.readUInt16LE(offset + 6), localMethod = bytes.readUInt16LE(offset + 8);
       const n = bytes.readUInt16LE(offset + 26), x = bytes.readUInt16LE(offset + 28);
       const start = offset + 30 + n + x, end = start + entry.compressedSize;
-      if (localFlags !== entry.generalPurposeBitFlag || localMethod !== entry.compressionMethod || end > centralStart || !bytes.subarray(offset + 30, offset + 30 + n).equals(entry.fileNameRaw)) throw new InvalidZip('inconsistent local header');
+      if (bytes.readUInt16LE(offset + 4) !== entry.versionNeededToExtract || localFlags !== entry.generalPurposeBitFlag || localMethod !== entry.compressionMethod || bytes.readUInt16LE(offset + 10) !== entry.lastModFileTime || bytes.readUInt16LE(offset + 12) !== entry.lastModFileDate || end > centralStart || !bytes.subarray(offset + 30, offset + 30 + n).equals(entry.fileNameRaw)) throw new InvalidZip('inconsistent local header');
       if (!(localFlags & 8) && (bytes.readUInt32LE(offset + 14) !== entry.crc32 || bytes.readUInt32LE(offset + 18) !== entry.compressedSize || bytes.readUInt32LE(offset + 22) !== entry.uncompressedSize)) throw new InvalidZip('inconsistent local sizes');
       let rangeEnd = end;
       if (localFlags & 8) {
@@ -77,7 +77,7 @@ export async function readZip(bytes: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIM
       if (ranges.some(([a, b]) => offset < b && rangeEnd > a)) throw new InvalidZip('overlapping entries');
       ranges.push([offset, rangeEnd]);
       if (entry.uncompressedSize > limits.maxUncompressed - total || entry.uncompressedSize > entry.compressedSize * limits.maxRatio) throw new ZipLimit('expansion');
-      const chunks: Buffer[] = [];
+      const output = Buffer.allocUnsafe(entry.uncompressedSize);
       let length = 0, crc = 0;
       const stream = await streamEntry(zip, entry);
       try {
@@ -85,7 +85,8 @@ export async function readZip(bytes: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIM
           length += part.length;
           if (length > limits.maxUncompressed - total || length > entry.compressedSize * limits.maxRatio) throw new ZipLimit('expansion');
           crc = CRC32.buf(part, crc);
-          chunks.push(part);
+          if (length > output.length) throw new InvalidZip('entry size mismatch');
+          part.copy(output, length - part.length);
         }
       } catch (error) {
         if (error instanceof Error && (['Z_DATA_ERROR', 'Z_BUF_ERROR'].includes((error as NodeJS.ErrnoException).code ?? '') || /^(too many|not enough) bytes in the stream\./.test(error.message))) throw new InvalidZip('invalid compressed data', { cause: error });
@@ -93,8 +94,15 @@ export async function readZip(bytes: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIM
       }
       if (length !== entry.uncompressedSize || (crc >>> 0) !== entry.crc32) throw new InvalidZip('entry size or CRC mismatch');
       total += length;
-      result.set(name, Buffer.concat(chunks, length));
+      result.set(name, output);
     }
+    ranges.sort((a, b) => a[0] - b[0]);
+    let cursor = 0;
+    for (const [start, end] of ranges) {
+      if (start !== cursor) throw new InvalidZip('unaccounted ZIP data');
+      cursor = end;
+    }
+    if (cursor !== centralStart) throw new InvalidZip('unaccounted ZIP data');
     return result;
   } finally { zip?.close(); }
 }

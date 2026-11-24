@@ -1,5 +1,9 @@
 # Arquitetura
 
+## Prioridade Local First
+
+A primeira versão funcional será executada localmente em Linux, inicialmente por CLI, com armazenamento, quarentena e processamento locais. A execução local não implica funcionamento offline: integrações necessárias, inclusive COVIL CA e Gemini, permanecem previstas. A HOM-007 será revisada posteriormente para CLI, configuração, dependências, armazenamento e instalação. Esta decisão não antecipa sua implementação nem altera HOM-002 a HOM-006. A arquitetura online abaixo permanece como evolução futura; autenticação remota, portal, cotas e filas distribuídas não integram a primeira versão local.
+
 Entrada exclusiva VLG conforme COVIL Game Spec e SDP Core aplicável; preservar bytes originais. COVIL CA fornece identidade e estado das chaves, não certifica conteúdo. Inspect verifica assinatura e emite parecer; distribuidor verifica laudo, homologa e emite autorização externa conforme Game Spec ADR 0009. Não há integração GitHub, build ou publicação.
 
 Dois serviços Cloud Run escaláveis a zero: API autenticada com Firebase Authentication e portal web, e worker isolado com CLIs sequenciais. Cloud Tasks para fila idempotente, Cloud Storage privado para quarentena/evidências/laudos, Firestore para estados e quotas, Vertex AI para Gemini, Cloud KMS para assinatura Ed25519 após validação de compatibilidade. Núcleo Node.js/TypeScript independente da nuvem, adaptadores externos. Identidades segregadas e privilégio mínimo. Dimensionamento mínimo suficiente por medição, com margem de segurança.

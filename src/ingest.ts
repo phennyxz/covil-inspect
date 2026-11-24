@@ -12,7 +12,7 @@ export type Stage = 'receive' | 'quarantine' | 'zip' | 'sdp' | 'vlg' | 'signatur
 type IngestionOutcome =
   | { status: 'refused'; reason: string; steps: Stage[]; limitations: string[] }
   | { status: 'undetermined'; reason: string; sha256: string; size: number; steps: Stage[]; limitations: string[] }
-  | { status: 'rejected' | 'undetermined' | 'ready'; receipt: Extract<Reception, { status: 'received' }>; reason: string; steps: Stage[]; limitations: string[]; evidence?: { inventorySha256: string; keyId: string; subjectId: string } };
+  | { status: 'rejected' | 'undetermined' | 'ready'; receipt: Extract<Reception, { status: 'received' }>; reason: string; steps: Stage[]; limitations: string[]; evidence?: { inventorySha256: string; keyId: string; subjectId: string; declaredCreatorId: string } };
 
 /** HOM-002 readiness is not a final technical approval. */
 async function ingestInternal(input: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, directory: string, ca: Pick<CovilCa, 'lookup'>, limits = DEFAULT_LIMITS): Promise<IngestionOutcome> {
@@ -40,7 +40,7 @@ async function ingestInternal(input: AsyncIterable<Uint8Array> | Iterable<Uint8A
         `ed25519-sha256:${createHash('sha256').update(der.subarray(12)).digest('hex')}` !== sdp.signature.keyId) return { status: 'undetermined', receipt, reason: 'ca_key_mismatch', steps, limitations: ['signature_not_verified'] };
     stage = 'signature'; steps.push(stage);
     if (!verifySdpSignature(sdp.inventoryBytes, sdp.signature, key.publicKey)) return { status: 'rejected', receipt, reason: 'signature_invalid', steps, limitations: [] };
-    return { status: 'ready', receipt, reason: 'hom002_complete', steps, limitations: ['not_final_approval'], evidence: { inventorySha256: createHash('sha256').update(sdp.inventoryBytes).digest('hex'), keyId: sdp.signature.keyId, subjectId: key.subjectId } };
+    return { status: 'ready', receipt, reason: 'hom002_complete', steps, limitations: ['not_final_approval'], evidence: { inventorySha256: createHash('sha256').update(sdp.inventoryBytes).digest('hex'), keyId: sdp.signature.keyId, subjectId: key.subjectId, declaredCreatorId: sdp.manifest.creator.id } };
   } catch (error) {
     if (error instanceof InvalidZip || error instanceof InvalidSdp || error instanceof InvalidVlg) return { status: 'rejected', receipt, reason: `invalid_${stage}`, steps, limitations: [] };
     return { status: 'undetermined', receipt, reason: error instanceof ZipLimit ? 'analysis_limit' : `operational_${stage}`, steps, limitations: ['mandatory_validation_incomplete'] };

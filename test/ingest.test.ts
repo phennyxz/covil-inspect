@@ -89,6 +89,18 @@ test('ZIP limits apply to count, expanded bytes and ratio', async () => {
   await assert.rejects(readZip(bomb, { maxFiles: 10, maxUncompressed: 20000, maxRatio: 2 }));
 });
 
+test('ZIP rejects unaccounted bytes before local records and before central directory', async () => {
+  const original = buildZip([['a', Buffer.from('x')]]);
+  const cd = original.readUInt32LE(original.length - 6);
+  const prefix = Buffer.concat([Buffer.from('x'), original]);
+  prefix.writeUInt32LE(cd + 1, prefix.length - 6);
+  prefix.writeUInt32LE(1, cd + 1 + 42);
+  await assert.rejects(readZip(prefix), /unaccounted ZIP data/);
+  const gap = Buffer.concat([original.subarray(0, cd), Buffer.from('x'), original.subarray(cd)]);
+  gap.writeUInt32LE(cd + 1, gap.length - 6);
+  await assert.rejects(readZip(gap), /unaccounted ZIP data/);
+});
+
 test('incomplete or invalid validation never yields ready', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
   try {
