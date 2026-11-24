@@ -23,3 +23,6 @@ Hash-only reputation by default; unknown hash is not a clean verdict. No externa
 ## Acceptance
 HOM-003: versioned baseline runner, normalized evidence, local-first adapters, behavioral profile contract, cache and failure/early-stop tests.
 HOM-004: structured semantic response, prompt-injection defenses, allowlisted clarification dispatcher, enforced budgets and tests for malformed requests, exhausted budgets and operational failure. No production approval until required checks are implemented and validated.
+
+## Human review boundary
+Review-required findings that are eligible for human clarification are handed off to the distributor. Inspect terminates its automated job; the distributor records a separate decision. Material unresolved suspicion remains rejection under baseline policy. Optional dynamic analysis is not a mandatory Inspect stage.

@@ -17,20 +17,20 @@ O JSON de inspeção será produzido por etapa futura; o exemplo não é resulta
   "verdict": "review_required",
   "checks": {
     "integrity": "passed",
-    "developerSignature": "not_executed",
+    "developerSignature": "passed",
     "manifestCoherence": "passed",
     "staticAnalysis": "warning",
-    "semanticAnalysis": "not_executed",
+    "semanticAnalysis": "warning",
     "dynamicAnalysis": "not_executed"
   },
   "findings": [
     {
       "id": "finding-1",
       "severity": "high",
-      "category": "undeclared_capability",
+      "category": "human_review_needed",
       "file": "game.js",
       "line": 147,
-      "description": "Capacidade não declarada",
+      "description": "Questão funcional que exige observação humana, sem violação impeditiva comprovada",
       "source": "static_analysis",
       "evidenceRefs": ["evidence-1"]
     }
@@ -46,3 +46,5 @@ O JSON de inspeção será produzido por etapa futura; o exemplo não é resulta
 analysisStatus: completed | partial | failed. verdict: approved | rejected | review_required | undetermined. check: passed | warning | failed | not_executed | error. Campos sem evidência não devem ser preenchidos com valores inventados. IA deve registrar modelo, versões de prompts, configuração e referências aos trechos relevantes.
 
 O relatório não altera a assinatura de desenvolvedor nem substitui autorização externa do distribuidor definida na ADR 0009 da COVIL Game Spec.
+
+HOM-005 encerra a inspeção e entrega parecer, evidências, limitações e recomendações ao host. review_required indica questão passível de revisão humana; undetermined indica insuficiência operacional ou técnica. Rejeição por suspeita material não esclarecida permanece rejeição. O host registra revisão e decisão em documento separado vinculado ao hash do pacote e do parecer; não modifica o parecer original. Análise dinâmica opcional não executada deve ser declarada e impede aprovação quando obrigatória pela política.

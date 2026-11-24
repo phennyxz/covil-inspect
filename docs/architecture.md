@@ -11,7 +11,7 @@ A COVIL CA mantém vínculos identidade ↔ chave pública e estado das chaves; 
 3. Verificar assinatura Ed25519 do desenvolvedor e estado da chave na COVIL CA, conforme política do distribuidor; indisponibilidade não produz aprovação.
 4. AST e análise determinística: imports, APIs, navegação, rede, eval, import dinâmico, dependências, permissões, indicadores de ofuscação e evidências reproduzíveis.
 5. Vertex AI/Gemini: análise semântica consultiva, entrada considerada hostil, prompts/versionamento fixos, saída estruturada e validação independente; nenhuma credencial, ferramenta de publicação ou autoridade decisória.
-6. HOM-005: execução dinâmica em ambiente especializado descartável, sem credenciais nem rede, capacidades simuladas e telemetria; Cloud Run comum isoladamente não é garantia adequada.
+6. HOM-005: consolidação e encaminhamento de parecer automatizado ao distribuidor; revisão humana assistida é responsabilidade do host, fora do serviço. Análise dinâmica automatizada é extensão opcional futura, nunca presumida executada.
 7. Motor de política determinístico: consolidação e relatório versionado com provenance, hashes, limitações e status de cada verificação.
 8. HOM-006: assinatura institucional em formato e algoritmo avaliados, vinculada à identidade na CA, sem alterar o VLG. HOM-007: integração ao fluxo de distribuição.
 
@@ -23,7 +23,7 @@ analysisStatus: completed | partial | failed
 verdict: approved | rejected | review_required | undetermined
 
 Checks: passed | warning | failed | not_executed | error.
-Nenhuma etapa não executada pode ser reportada como concluída. No MVP até HOM-004, relatórios servem à revisão administrativa, sem alegar análise dinâmica.
+Nenhuma etapa não executada pode ser reportada como concluída. O parecer automatizado não autoriza distribuição. Revisão humana não bloqueia o encerramento da inspeção; o host registra sua decisão separadamente. Análise dinâmica ausente é explicitada; se exigida pela política, impede aprovação.
 
 ## Vinculação
 packageSha256 = SHA-256 de todos os bytes exatos do ZIP recebido; integritySha256 = SHA-256 dos bytes exatos de integrity.json após leitura segura. O relatório registra versão e SHA-256 da política, ferramentas, prompt/modelo usados, hora e hashes de evidências. Cache exige pacote e política idênticos, ferramentas compatíveis e estado de confiança ainda válido.
