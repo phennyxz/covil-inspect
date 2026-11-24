@@ -1,0 +1,5 @@
+# ADR 0005 — Processamento especializado por terceiros
+
+Status: aprovado; termos e integrações pendentes.
+
+COVIL Inspect recebe VLG (perfil específico de SDP), inspeciona o objeto e entrega laudo SDP assinado org.covil.inspect vinculado ao SHA-256 exato do objeto. Não publica, comercializa ou distribui o código submetido. Pode encaminhar artefato integral, código e recursos a prestadores especializados exclusivamente para análise, mediante termos claros aceitos por remetente autorizado. Consulta por hash é otimização, não restrição obrigatória. Autorização de análise não equivale a autorização de publicação ou compartilhamento público de amostras. Selecionar modalidades de fornecedores compatíveis com essa finalidade, verificar licenciamento, retenção, confidencialidade, tratamento de dados e compartilhamento subsequente. Não incluir código integral no laudo por padrão; evidências necessárias ficam sujeitas a controle de acesso. Prazos de retenção ainda não aprovados. Não ampliar escopo de entrada para outros perfis SDP sem decisão futura.
