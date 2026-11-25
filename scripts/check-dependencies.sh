@@ -35,6 +35,7 @@ if [ -r /var/lib/clamav/main.cvd ] && [ -r /var/lib/clamav/daily.cvd ] && [ -r /
   printf 'ClamAV: bases e certificados encontrados; mtime daily: %s; atualidade/autenticidade e inspeção operacional não verificadas\n' "$(stat -c %y /var/lib/clamav/daily.cvd 2>/dev/null || printf indisponível)"
 else printf '%s\n' 'ClamAV: bases ou certificados ausentes/inacessíveis'; incomplete=1; fi
 check_command YARA yara
+if [ "$CHECK_VERSION" = '4.5.0' ]; then printf '%s\n' 'YARA: versão correspondente ao adaptador experimental'; else printf '%s\n' 'YARA: versão não suportada pelo adaptador atual'; incomplete=1; fi
 if [ -n "${COVIL_YARA_RULES:-}" ] && [ -r "${COVIL_YARA_RULES}" ] && [ -f "${COVIL_YARA_RULES}" ]; then printf '%s\n' 'YARA: arquivo de regras legível; licença e operação não verificadas'; else printf '%s\n' 'YARA: regras não configuradas ou inacessíveis'; incomplete=1; fi
 check_command OSV-Scanner osv-scanner
 check_command Gitleaks gitleaks

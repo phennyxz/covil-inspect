@@ -16,3 +16,9 @@ test('missing, duplicate, foreign and inconsistent output never indicates comple
   assert.equal(parseClamOutput(Buffer.from('/input/a: Test FOUND\n'), 0, new Set(['a'])).complete, false);
   assert.throws(() => parseClamOutput(Buffer.from([255]), 0, new Set()));
 });
+
+test('ClamAV output accepts colon in a known path and rejects truncated output', () => {
+  const paths = new Set(['a: b.js']);
+  assert.equal(parseClamOutput(Buffer.from('/input/a: b.js: OK\n'), 0, paths).complete, true);
+  assert.equal(parseClamOutput(Buffer.from('/input/a: b.js: O'), 0, paths).complete, false);
+});

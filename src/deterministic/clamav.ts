@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
@@ -7,6 +6,7 @@ import { performance } from 'node:perf_hooks';
 import type { InspectorResult, NormalizedFinding } from './contracts.js';
 import { EvidenceStore } from './evidence-store.js';
 import { probeVersion } from './version-probe.js';
+import { runScan } from './executor.js';
 
 const DATABASE = '/var/lib/clamav';
 const CERTIFICATES = '/etc/clamav/certs';
@@ -38,7 +38,6 @@ async function databaseHash(signal?: AbortSignal): Promise<string> {
   return digest.digest('hex');
 }
 
-interface ScanOutput { code: number | null; stdout: Buffer; stderr: Buffer; failure?: string }
 export function parseClamOutput(stdout: Buffer, code: number, paths: ReadonlySet<string>): { findings: NormalizedFinding[]; examined: number; complete: boolean } {
   const lines = new TextDecoder('utf-8', { fatal: true }).decode(stdout).split('\n').filter(Boolean);
   const seen = new Set<string>(), findings: NormalizedFinding[] = [];
@@ -53,31 +52,13 @@ export function parseClamOutput(stdout: Buffer, code: number, paths: ReadonlySet
   }
   return { findings, examined: seen.size, complete: seen.size === paths.size && (code === 0 ? findings.length === 0 : code === 1 && findings.length > 0) };
 }
-async function scan(directory: string, signal?: AbortSignal): Promise<ScanOutput> {
-  if (signal?.aborted) return { code: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), failure: 'cancelled' };
-  const args = ['--as=2147483648', '--cpu=120', '--nproc=4096', '--', '/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
-    '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--ro-bind', directory, '/input', '--ro-bind', DATABASE, '/db', '--dir', '/etc', '--dir', '/etc/clamav', '--ro-bind', CERTIFICATES, '/etc/clamav/certs', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chdir', '/tmp', '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin', '--', '/usr/bin/clamscan', '--database=/db', '--recursive', '--no-summary', '/input'];
-  return new Promise(resolve => {
-    const child = spawn('/usr/bin/prlimit', args, { shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: '/usr/bin', LANG: 'C.UTF-8' } });
-    const stdout: Buffer[] = [], stderr: Buffer[] = [];
-    let size = 0, failure: string | undefined, finished = false;
-    const stop = (why: string) => { if (failure) return; failure = why; try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } };
-    const timer = setTimeout(() => stop('timeout'), 120_000);
-    const abort = () => stop('cancelled');
-    signal?.addEventListener('abort', abort, { once: true });
-    const collect = (target: Buffer[]) => (bytes: Buffer) => { size += bytes.length; if (size > 1024 * 1024) stop('output_limit'); else target.push(bytes); };
-    child.stdout.on('data', collect(stdout)); child.stderr.on('data', collect(stderr));
-    const finish = (code: number | null, error?: string) => { if (finished) return; finished = true; clearTimeout(timer); signal?.removeEventListener('abort', abort); const issue = failure ?? error; resolve({ code, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr), ...(issue === undefined ? {} : { failure: issue }) }); };
-    child.once('error', () => finish(null, 'unavailable')); child.once('close', code => finish(code));
-    if (signal?.aborted) abort();
-  });
-}
 
 /** Operates only on a validated private materialization. Native output remains private. */
 export async function inspectClamAv(directory: string, paths: ReadonlySet<string>, inputSha256: string, store: EvidenceStore, signal?: AbortSignal): Promise<InspectorResult> {
   const start = performance.now(), observedAt = new Date().toISOString();
   let version = 'unavailable', rulesSha256 = UNAVAILABLE_HASH;
   const result = (status: 'partial' | 'failed', limitations: string[], findings: NormalizedFinding[] = [], evidence: InspectorResult['evidence'] = [], examined = 0): InspectorResult => ({ inspector: 'clamav', version, status, inputSha256, configurationSha256: CONFIG_HASH, rulesSha256, observedAt, durationMs: performance.now() - start, findings, coverage: { examined, skipped: Math.max(0, paths.size - examined) }, limitations, evidence });
+  if ([...paths].some(path => /[\r\n]/.test(path))) return result('failed', ['unsupported_ambiguous_paths']);
   try {
     const probe = await probeVersion('clamav', signal);
     if (probe.status !== 'completed') return result('failed', [`version_probe_${probe.reason}`]);
@@ -85,11 +66,13 @@ export async function inspectClamAv(directory: string, paths: ReadonlySet<string
     version = /^ClamAV [0-9]+\.[0-9]+\.[0-9]+$/.test(observedVersion) ? observedVersion : 'unavailable';
     if (version !== EXPECTED_VERSION) return result('failed', ['unsupported_clamav_version']);
     rulesSha256 = await databaseHash(signal);
-    const output = await scan(directory, signal);
+    const output = await runScan({ kind: 'clamav', inputDirectory: directory }, signal);
     const evidence = [store.put(output.stdout, 'text/plain'), store.put(output.stderr, 'text/plain')];
     if (output.failure || (output.code !== 0 && output.code !== 1)) return result('failed', [output.failure ?? 'scan_failed'], [], evidence);
     if (await databaseHash(signal) !== rulesSha256) return result('failed', ['database_changed'], [], evidence);
-    const parsed = parseClamOutput(output.stdout, output.code, paths);
+    let parsed: ReturnType<typeof parseClamOutput>;
+    try { parsed = parseClamOutput(output.stdout, output.code, paths); }
+    catch { return result('failed', ['invalid_clamav_output'], [], evidence); }
     if (!parsed.complete || output.stderr.length) return result('partial', ['coverage_or_output_incomplete'], parsed.findings, evidence, parsed.examined);
     // Dataset freshness is not yet verified; do not imply complete mandatory coverage.
     return result('partial', ['database_freshness_not_verified', 'engine_scan_limits_not_verified', 'overall_budget_not_enforced', 'newer_clamav_patch_available'], parsed.findings, evidence, parsed.examined);
