@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
-import { chmod, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mock, test } from 'node:test';
@@ -163,5 +163,84 @@ test('read failure cannot yield verified bytes', async () => {
     await probe.close();
     const failure = mock.method(prototype, 'read', async () => { throw new Error('read failed'); });
     try { await assert.rejects(readQuarantine(dir, receipt)); } finally { failure.mock.restore(); }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('failed parent close releases the already opened child descriptor', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
+  const handles: Array<Awaited<ReturnType<typeof open>>> = [];
+  let opened = 0;
+  const injected = (async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    handles.push(handle);
+    if (++opened === 1) {
+      const close = handle.close.bind(handle);
+      let first = true;
+      handle.close = async () => { await close(); if (first) { first = false; throw new Error('injected close'); } };
+    }
+    return handle;
+  }) as typeof open;
+  try {
+    assert.equal((await receive([], dir, undefined, { open: injected, unlink })).status, 'refused');
+    assert.equal(handles.length, 2);
+    assert.ok(handles.every(handle => handle.fd === -1));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('close and unlink failures are reported and cannot return received', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
+  try {
+    const failFileClose = (async (...args: Parameters<typeof open>) => {
+      const handle = await open(...args);
+      if ((await handle.stat()).isFile()) {
+        const close = handle.close.bind(handle);
+        let first = true;
+        handle.close = async () => { await close(); if (first) { first = false; throw new Error('injected file close'); } };
+      }
+      return handle;
+    }) as typeof open;
+    const closed = await receive([Buffer.from('x')], dir, undefined, { open: failFileClose, unlink });
+    assert.equal(closed.status, 'storage_failed');
+    assert.deepEqual(await readdir(dir), []);
+    const failUnlink = (async () => { throw new Error('injected unlink'); }) as typeof unlink;
+    const result = await receive([Buffer.alloc(2)], dir, 1, { open, unlink: failUnlink });
+    assert.equal(result.status, 'refused');
+    if (result.status === 'refused') assert.deepEqual(result.cleanupErrors, ['unlink_or_sync']);
+    assert.equal((await readdir(dir)).length, 1);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('directory close failure is reported without returning received', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
+  const injected = (async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (String(args[0]).endsWith(`/${dir.split('/').at(-1)}`)) {
+      const close = handle.close.bind(handle);
+      handle.close = async () => { await close(); throw new Error('injected directory close'); };
+    }
+    return handle;
+  }) as typeof open;
+  try {
+    const result = await receive([Buffer.from('x')], dir, undefined, { open: injected, unlink });
+    assert.equal(result.status, 'storage_failed');
+    if (result.status === 'storage_failed') assert.deepEqual(result.cleanupErrors, ['directory_close']);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('quarantine read propagates file close failure', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
+  try {
+    const receipt = await receive([Buffer.from('x')], dir);
+    assert.equal(receipt.status, 'received');
+    if (receipt.status !== 'received') return;
+    const injected = (async (...args: Parameters<typeof open>) => {
+      const handle = await open(...args);
+      if ((await handle.stat()).isFile()) {
+        const close = handle.close.bind(handle);
+        handle.close = async () => { await close(); throw new Error('injected read close'); };
+      }
+      return handle;
+    }) as typeof open;
+    await assert.rejects(readQuarantine(dir, receipt, undefined, { open: injected, unlink }), /injected read close/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

@@ -87,6 +87,26 @@ test('ZIP limits apply to count, expanded bytes and ratio', async () => {
   await assert.rejects(readZip(two, { maxFiles: 10, maxUncompressed: 1, maxRatio: 100 }));
   const bomb = buildZip([['a', Buffer.alloc(10000)]], true);
   await assert.rejects(readZip(bomb, { maxFiles: 10, maxUncompressed: 20000, maxRatio: 2 }));
+  assert.equal(deflateRawSync(Buffer.alloc(1200)).length, 12);
+  assert.equal((await readZip(buildZip([['a', Buffer.alloc(1200)], ['empty', Buffer.alloc(0)]], true))).get('a')?.length, 1200);
+  assert.equal(deflateRawSync(Buffer.alloc(1201)).length, 12);
+  await assert.rejects(readZip(buildZip([['a', Buffer.alloc(1201)]], true)), /expansion/);
+});
+
+test('ZIP accepts well formed extra fields and rejects truncated extra metadata', async () => {
+  const original = buildZip([['a', Buffer.from('x')]]);
+  const central = original.readUInt32LE(original.length - 6);
+  const extra = Buffer.from([0xfe, 0xca, 2, 0, 1, 2]);
+  const withLocal = Buffer.concat([original.subarray(0, 31), extra, original.subarray(31)]);
+  withLocal.writeUInt16LE(extra.length, 28);
+  const shifted = central + extra.length;
+  const zip = Buffer.concat([withLocal.subarray(0, shifted + 47), extra, withLocal.subarray(shifted + 47)]);
+  zip.writeUInt16LE(extra.length, shifted + 30);
+  zip.writeUInt32LE(shifted, zip.length - 6);
+  zip.writeUInt32LE(47 + extra.length, zip.length - 10);
+  assert.equal((await readZip(zip)).get('a')?.toString(), 'x');
+  zip.writeUInt16LE(3, 33);
+  await assert.rejects(readZip(zip), /extra field/);
 });
 
 test('ZIP accepts 4096 files and treats one extra file as a limit', async () => {
@@ -161,6 +181,43 @@ test('validates signed and unsigned data descriptors and rejects inconsistencies
     zip[central + p] = zip[central + p]! ^ 1;
     await assert.rejects(readZip(zip), /descriptor/);
   }
+});
+
+test('directed ZIP header, offsets, flags and truncation mutations are rejected', async () => {
+  const original = buildZip([['a', Buffer.from('hello')], ['b', Buffer.from('world')]]);
+  const central = original.readUInt32LE(original.length - 6);
+  const mutations: Array<(zip: Buffer) => void> = [
+    zip => zip.writeUInt32LE(1, central + 42),
+    zip => zip.writeUInt16LE(21, 4),
+    zip => zip.writeUInt16LE(0x801, 6),
+    zip => zip.writeUInt16LE(1, central + 34),
+    zip => zip.writeUInt32LE(0xffffffff, central + 20),
+    zip => zip.writeUInt16LE(0xffff, central + 30),
+    zip => zip.writeUInt16LE(0xffff, 28),
+    zip => zip.writeUInt32LE(0, zip.length - 6),
+  ];
+  for (const mutate of mutations) {
+    const altered = Buffer.from(original); mutate(altered);
+    await assert.rejects(readZip(altered));
+  }
+  for (const length of [0, 10, 30, central, original.length - 1]) await assert.rejects(readZip(original.subarray(0, length)));
+});
+
+test('limits are operational while structurally invalid archives are rejected by ingestion', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-'));
+  try {
+    const valid = fixture();
+    const input = await ingest([valid], dir, ca(), { maxInput: valid.length - 1, zip: { maxFiles: 4096, maxUncompressed: 256 * 1024 * 1024, maxRatio: 100 } });
+    assert.equal(input.status, 'refused');
+    for (const zip of [
+      { maxFiles: 1, maxUncompressed: 256 * 1024 * 1024, maxRatio: 100, maxDepth: 128 },
+      { maxFiles: 4096, maxUncompressed: 1, maxRatio: 100, maxDepth: 128 },
+    ]) assert.equal((await ingest([valid], dir, ca(), { maxInput: 64 * 1024 * 1024, zip })).status, 'undetermined');
+    const bad = Buffer.from(valid); bad.writeUInt16LE(1, 4);
+    const rejected = await ingest([bad], dir, ca());
+    assert.equal(rejected.status, 'rejected');
+    assert.equal(rejected.reason, 'invalid_zip');
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test('incomplete or invalid validation never yields ready', async () => {

@@ -6,22 +6,24 @@ import { isAbsolute, resolve, sep } from 'node:path';
 export const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 
 type Refusal = 'input_limit' | 'interrupted' | 'storage_failure' | 'internal_error';
+export interface QuarantineIO { open: typeof open; unlink: typeof unlink }
+const defaultIO: QuarantineIO = { open, unlink };
 export type Reception =
   | { status: 'received'; sha256: string; size: number; quarantineId: string; device: string; inode: string }
   | { status: 'storage_failed'; reason: 'storage_failure'; sha256: string; size: number; cleanupErrors?: string[] }
   | { status: 'refused'; reason: Refusal; cleanupErrors?: string[] };
 
 // Linux /proc/self/fd gives an anchored directory handle in the absence of openat in Node.
-async function openPrivateDirectory(path: string): Promise<FileHandle> {
+async function openPrivateDirectory(path: string, io: QuarantineIO): Promise<FileHandle> {
   if (process.platform !== 'linux' || !isAbsolute(path) || typeof process.getuid !== 'function') {
     throw new Error('A Linux absolute directory path is required');
   }
   const parts = resolve(path).split(sep).filter(Boolean);
-  let current = await open('/', constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  let current = await io.open('/', constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     for (const part of parts) {
-      const next = await open(`/proc/self/fd/${current.fd}/${part}`, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-      await current.close();
+      const next = await io.open(`/proc/self/fd/${current.fd}/${part}`, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      try { await current.close(); } catch (error) { await next.close(); throw error; }
       current = next;
     }
     const info = await current.stat();
@@ -37,11 +39,11 @@ async function openPrivateDirectory(path: string): Promise<FileHandle> {
 
 /** A completed receipt is not a validated VLG and is not an inspection verdict. */
 export async function receive(
-  input: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, directory: string, maxBytes = DEFAULT_MAX_BYTES,
+  input: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, directory: string, maxBytes = DEFAULT_MAX_BYTES, io: QuarantineIO = defaultIO,
 ): Promise<Reception> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new RangeError('Invalid input limit');
   let dir: FileHandle;
-  try { dir = await openPrivateDirectory(directory); }
+  try { dir = await openPrivateDirectory(directory, io); }
   catch { return { status: 'refused', reason: 'storage_failure' }; }
   const id = randomUUID();
   const path = `/proc/self/fd/${dir.fd}/${id}`;
@@ -52,7 +54,7 @@ export async function receive(
   let completedInput: { sha256: string; size: number } | undefined;
   const cleanupErrors: string[] = [];
   try {
-    try { file = await open(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600); created = true; }
+    try { file = await io.open(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600); created = true; }
     catch { reason = 'storage_failure'; }
     if (file) {
       const hash = createHash('sha256');
@@ -92,7 +94,7 @@ export async function receive(
         try { await file.close(); } catch { cleanupErrors.push('close'); }
       }
       if (created) {
-        try { await unlink(path); await dir.sync(); }
+        try { await io.unlink(path); await dir.sync(); }
         catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') cleanupErrors.push('unlink_or_sync');
         }
@@ -107,13 +109,13 @@ export async function receive(
 }
 
 /** Read only through the anchored directory, and return only the bytes verified against the receipt. */
-export async function readQuarantine(directory: string, receipt: Extract<Reception, { status: 'received' }>, maxBytes = DEFAULT_MAX_BYTES): Promise<Buffer> {
+export async function readQuarantine(directory: string, receipt: Extract<Reception, { status: 'received' }>, maxBytes = DEFAULT_MAX_BYTES, io: QuarantineIO = defaultIO): Promise<Buffer> {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(receipt.quarantineId) ||
       !/^[0-9a-f]{64}$/.test(receipt.sha256) || !Number.isSafeInteger(receipt.size) || receipt.size < 0 ||
       !Number.isSafeInteger(maxBytes) || maxBytes < receipt.size) throw new Error('Invalid quarantine receipt');
-  const dir = await openPrivateDirectory(directory);
+  const dir = await openPrivateDirectory(directory, io);
   try {
-    const file = await open(`/proc/self/fd/${dir.fd}/${receipt.quarantineId}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const file = await io.open(`/proc/self/fd/${dir.fd}/${receipt.quarantineId}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const info = await file.stat({ bigint: true });
       if (!info.isFile() || String(info.dev) !== receipt.device || String(info.ino) !== receipt.inode || info.size !== BigInt(receipt.size) ||
