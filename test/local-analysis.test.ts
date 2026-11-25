@@ -8,6 +8,7 @@ import { analyzeCapabilities, analyzeText } from '../src/deterministic/local-ana
 import { analyzeReadyObject } from '../src/deterministic/local-round.js';
 import { ingest } from '../src/ingest.js';
 import { readQuarantine } from '../src/receive.js';
+import { isInspectorResult } from '../src/deterministic/contracts.js';
 
 test('literal capability references are located and compared without executing code', () => {
   const code = Buffer.from('throw new Error("must not execute");\ncovil.has("storage.save"); covil.request("network.multiplayer"); covil.has(variable);');
@@ -23,6 +24,14 @@ test('text indicators retain location and frequency without a rating or raw cont
   assert.equal(result.findings.filter(f => f.value === 'horror').length, 2);
   assert.ok(result.findings.some(f => f.value === 'drugs' && f.location.line === 2));
   assert.ok(result.limitations.includes('text_indicators_require_context_and_do_not_determine_rating'));
+});
+
+test('HTML inline scripts and static bracket access retain original location', () => {
+  const html = '<html>\n<script>\ncovil["has"]("storage.save");\n</script>\n<script type="application/json">{"text":"covil.has(\\"fake.id\\")"}</script></html>';
+  const result = analyzeCapabilities(new Map([['index.html', Buffer.from(html)]]), new Set(['storage.save']));
+  assert.equal(result.findings.length, 1);
+  assert.equal(result.findings[0]?.value, 'storage.save');
+  assert.equal(result.findings[0]?.location.line, 3);
 });
 
 test('oversized and invalid text reduce coverage rather than imply absence of indicators', () => {
@@ -43,6 +52,7 @@ test('preliminary analysis accepts only ready input and detects quarantine tampe
     const round = await analyzeReadyObject(result, dir);
     assert.equal(round.status, 'partial');
     assert.equal(round.objectSha256, result.receipt.sha256);
+    assert.ok(round.results.every(isInspectorResult));
     assert.deepEqual(await readQuarantine(dir, result.receipt), bytes);
     await writeFile(join(dir, result.receipt.quarantineId), Buffer.alloc(bytes.length));
     await assert.rejects(analyzeReadyObject(result, dir));

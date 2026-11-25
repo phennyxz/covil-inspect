@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://covil.local/schemas/inspector-result-0.1.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["inspector", "version", "status", "inputSha256", "configurationSha256", "rulesSha256", "observedAt", "durationMs", "findings", "coverage", "limitations", "evidence"],
+  "properties": {
+    "inspector": { "enum": ["clamav", "yara", "osv-scanner", "gitleaks", "retirejs", "semgrep", "covil-ast", "text"] },
+    "version": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "status": { "enum": ["completed", "partial", "failed", "skipped"] },
+    "inputSha256": { "$ref": "#/$defs/hash" },
+    "configurationSha256": { "$ref": "#/$defs/hash" },
+    "rulesSha256": { "$ref": "#/$defs/hash" },
+    "observedAt": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$" },
+    "durationMs": { "type": "number", "minimum": 0 },
+    "findings": { "type": "array", "maxItems": 1024, "items": { "$ref": "#/$defs/finding" } },
+    "coverage": { "type": "object", "additionalProperties": false, "required": ["examined", "skipped"], "properties": { "examined": { "type": "integer", "minimum": 0 }, "skipped": { "type": "integer", "minimum": 0 } } },
+    "limitations": { "type": "array", "maxItems": 256, "items": { "type": "string", "minLength": 1, "maxLength": 1024 } },
+    "evidence": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/evidence" } }
+  },
+  "$defs": {
+    "hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "finding": { "type": "object", "additionalProperties": false, "required": ["kind", "value", "location"], "properties": { "kind": { "type": "string", "minLength": 1, "maxLength": 128 }, "value": { "type": "string", "minLength": 1, "maxLength": 1024 }, "declared": { "type": "boolean" }, "location": { "type": "object", "additionalProperties": false, "required": ["path", "line", "column"], "properties": { "path": { "type": "string", "minLength": 1, "maxLength": 65535 }, "line": { "type": "integer", "minimum": 1 }, "column": { "type": "integer", "minimum": 1 } } } } },
+    "evidence": { "type": "object", "additionalProperties": false, "required": ["sha256", "bytes", "mediaType", "private"], "properties": { "sha256": { "$ref": "#/$defs/hash" }, "bytes": { "type": "integer", "minimum": 0 }, "mediaType": { "type": "string", "minLength": 3, "maxLength": 255 }, "private": { "const": true } } }
+  }
+}
