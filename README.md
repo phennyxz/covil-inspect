@@ -1,10 +1,10 @@
 # COVIL Inspect
 
-Serviço independente de inspeção automatizada de jogos COVIL. Recebe VLG e devolve laudo SDP assinado ao remetente. Não compila, publica, homologa ou autoriza distribuição. Jogai e outros distribuidores tomam suas próprias decisões.
+Software desktop independente de inspeção automatizada de jogos COVIL. Recebe VLG e devolve laudo SDP assinado ao remetente. Não compila, publica, homologa ou autoriza distribuição. Jogai e outros distribuidores tomam suas próprias decisões.
 
-Estado: HOM-002 implementada para validação técnica, com quarentena local Linux e testes usando CA simulada; integração real e validação operacional permanecem pendentes. As etapas posteriores do MVP ainda não estão implementadas.
+Estado: HOM-002 aprovada e integrada para execução local, com quarentena local Linux e testes usando CA simulada; integração real e validação operacional permanecem pendentes. As etapas posteriores do MVP ainda não estão implementadas.
 
-[Arquitetura](docs/architecture.md) · [Inspeção](docs/inspection.md) · [Política](docs/policy.md) · [Laudo](docs/report.md) · [API](docs/api.md) · [Segurança](docs/security.md) · [Implementação](docs/implementation.md)
+[Arquitetura](docs/architecture.md) · [Inspeção](docs/inspection.md) · [Política](docs/policy.md) · [Laudo](docs/report.md) · [API futura](docs/api.md) · [Segurança](docs/security.md) · [Implementação](docs/implementation.md)
 
 ## Contratos de implementação
 
@@ -14,3 +14,5 @@ Estado: HOM-002 implementada para validação técnica, com quarentena local Lin
 - [HOM-005](docs/hom-005.md)
 - [HOM-006](docs/hom-006.md)
 - [HOM-007](docs/hom-007.md)
+
+V1 Linux, inicialmente CLI. [Operação online futura](docs/online-operation.md).
