@@ -29,7 +29,7 @@ export const INSPECTORS: readonly InspectorDefinition[] = Object.freeze([
 for (const definition of INSPECTORS) { Object.freeze(definition.operations); Object.freeze(definition); }
 
 export interface EvidenceReference { sha256: string; bytes: number; mediaType: string; private: true }
-export interface NormalizedFinding { kind: string; value: string; location: { path: string; line: number; column: number }; declared?: boolean }
+export interface NormalizedFinding { kind: string; value: string; location: { path: string; line?: number; column?: number }; declared?: boolean }
 export interface InspectorResult {
   inspector: InspectorId;
   version: string;

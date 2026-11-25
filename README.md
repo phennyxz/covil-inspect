@@ -2,7 +2,7 @@
 
 Software desktop independente de inspeção automatizada de jogos COVIL. Recebe VLG e devolve laudo SDP assinado ao remetente. Não compila, publica, homologa ou autoriza distribuição. Jogai e outros distribuidores tomam suas próprias decisões.
 
-Estado: HOM-002 aprovada e integrada para execução local, com quarentena local Linux e testes usando CA simulada; integração real e validação operacional permanecem pendentes. As etapas posteriores do MVP ainda não estão implementadas.
+Estado: HOM-002 aprovada e integrada para execução local, com quarentena local Linux e testes usando CA simulada; integração real e validação operacional permanecem pendentes. HOM-003 está parcialmente implementada e não está pronta para aceite; as etapas posteriores permanecem pendentes.
 
 [Arquitetura](docs/architecture.md) · [Inspeção](docs/inspection.md) · [Política](docs/policy.md) · [Laudo](docs/report.md) · [API futura](docs/api.md) · [Segurança](docs/security.md) · [Implementação](docs/implementation.md)
 
@@ -16,3 +16,5 @@ Estado: HOM-002 aprovada e integrada para execução local, com quarentena local
 - [HOM-007](docs/hom-007.md)
 
 V1 Linux, inicialmente CLI. [Operação online futura](docs/online-operation.md).
+
+[Dependências locais no Xubuntu (preliminar)](docs/xubuntu.md).

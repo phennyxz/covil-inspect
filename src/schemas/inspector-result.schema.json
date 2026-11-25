@@ -20,7 +20,7 @@
   },
   "$defs": {
     "hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-    "finding": { "type": "object", "additionalProperties": false, "required": ["kind", "value", "location"], "properties": { "kind": { "type": "string", "minLength": 1, "maxLength": 128 }, "value": { "type": "string", "minLength": 1, "maxLength": 1024 }, "declared": { "type": "boolean" }, "location": { "type": "object", "additionalProperties": false, "required": ["path", "line", "column"], "properties": { "path": { "type": "string", "minLength": 1, "maxLength": 65535 }, "line": { "type": "integer", "minimum": 1 }, "column": { "type": "integer", "minimum": 1 } } } } },
+    "finding": { "type": "object", "additionalProperties": false, "required": ["kind", "value", "location"], "properties": { "kind": { "type": "string", "minLength": 1, "maxLength": 128 }, "value": { "type": "string", "minLength": 1, "maxLength": 1024 }, "declared": { "type": "boolean" }, "location": { "type": "object", "additionalProperties": false, "required": ["path"], "properties": { "path": { "type": "string", "minLength": 1, "maxLength": 65535 }, "line": { "type": "integer", "minimum": 1 }, "column": { "type": "integer", "minimum": 1 } } } } },
     "evidence": { "type": "object", "additionalProperties": false, "required": ["sha256", "bytes", "mediaType", "private"], "properties": { "sha256": { "$ref": "#/$defs/hash" }, "bytes": { "type": "integer", "minimum": 0 }, "mediaType": { "type": "string", "minLength": 3, "maxLength": 255 }, "private": { "const": true } } }
   }
 }

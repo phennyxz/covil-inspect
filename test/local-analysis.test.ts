@@ -53,6 +53,10 @@ test('preliminary analysis accepts only ready input and detects quarantine tampe
     assert.equal(round.status, 'partial');
     assert.equal(round.objectSha256, result.receipt.sha256);
     assert.ok(round.results.every(isInspectorResult));
+    const cancelled = new AbortController(); cancelled.abort();
+    const incomplete = await analyzeReadyObject(result, dir, cancelled.signal);
+    assert.equal(incomplete.status, 'partial');
+    assert.equal(incomplete.results.find(item => item.inspector === 'clamav')?.status, 'failed');
     assert.deepEqual(await readQuarantine(dir, result.receipt), bytes);
     await writeFile(join(dir, result.receipt.quarantineId), Buffer.alloc(bytes.length));
     await assert.rejects(analyzeReadyObject(result, dir));
