@@ -39,3 +39,18 @@ test('diagnostic reports absent tools and incomplete status without installing',
     assert.match(result.stdout, /operacional: não testado/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('new tool install plans never invoke an installer and reject unsupported application paths', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-plan-'));
+  try {
+    const marker = join(dir, 'apt-called');
+    await writeFile(join(dir, 'apt-cache'), '#!/bin/sh\ncase "$2" in osv-scanner) v=2.7.1-1;; gitleaks) v=8.30.1-1;; *) v=1;; esac\nprintf "  Candidate: %s\\n" "$v"\n', { mode: 0o755 });
+    await writeFile(join(dir, 'apt-get'), `#!/bin/sh\nprintf called > '${marker}'\n`, { mode: 0o755 });
+    for (const tool of ['osv-scanner', 'gitleaks', 'retirejs', 'semgrep']) {
+      const result = spawnSync('/bin/bash', ['scripts/install-dependencies.sh', tool], { encoding: 'utf8', env: { PATH: `${dir}:/usr/bin:/bin` } });
+      assert.ok(result.status === 0 || result.status === 1 || result.status === 2, `${tool}: ${result.stderr}`);
+      assert.ok((result.stdout + result.stderr).includes(tool));
+      await assert.rejects(readFile(marker), { code: 'ENOENT' });
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

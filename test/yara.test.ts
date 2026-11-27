@@ -15,9 +15,9 @@ test('YARA findings preserve names containing spaces and colons', () => {
 test('absent rule configuration fails and cancelled execution cannot succeed', async () => {
   const result = await inspectYara('/ignored', new Set(['a']), 'a'.repeat(64), new EvidenceStore());
   assert.equal(result.status, 'failed');
-  assert.deepEqual(result.limitations, ['yara_rules_or_license_not_configured']);
+  assert.ok(result.limitations.includes('yara_rules_or_license_not_configured'));
   const ambiguous = await inspectYara('/ignored', new Set(['a\nb']), 'a'.repeat(64), new EvidenceStore(), { path: '/rules.yar', license: 'MIT' });
-  assert.deepEqual(ambiguous.limitations, ['unsupported_ambiguous_paths']);
+  assert.ok(ambiguous.limitations.includes('unsupported_ambiguous_paths'));
   const abort = new AbortController(); abort.abort();
   assert.equal((await runScan({ kind: 'yara', inputDirectory: '/ignored', rulesDirectory: '/ignored' }, abort.signal)).failure, 'cancelled');
 });

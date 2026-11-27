@@ -40,7 +40,7 @@ export interface InspectorResult {
   observedAt: string;
   durationMs: number;
   findings: NormalizedFinding[];
-  coverage: { examined: number; skipped: number };
+  coverage: { examined: number; skipped: number; basis: 'tool-reported' | 'submitted-files' | 'unknown' };
   limitations: string[];
   evidence: EvidenceReference[];
 }

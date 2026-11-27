@@ -54,7 +54,7 @@ test('preliminary analysis accepts only ready input and detects quarantine tampe
     assert.equal(round.objectSha256, result.receipt.sha256);
     assert.ok(round.results.every(isInspectorResult));
     assert.deepEqual(round.results.map(item => item.inspector), ['clamav', 'yara', 'osv-scanner', 'gitleaks', 'retirejs', 'semgrep', 'covil-ast', 'text']);
-    assert.ok(round.results.slice(2, 6).every(item => item.status === 'skipped' && item.limitations.includes('inspector_not_implemented')));
+    assert.ok(round.results.slice(2, 6).every(item => item.status === 'failed' && item.coverage.basis === 'unknown'));
     const cancelled = new AbortController(); cancelled.abort();
     const incomplete = await analyzeReadyObject(result, dir, cancelled.signal);
     assert.equal(incomplete.status, 'partial');

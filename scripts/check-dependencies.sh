@@ -38,9 +38,18 @@ check_command YARA yara
 if [ "$CHECK_VERSION" = '4.5.0' ]; then printf '%s\n' 'YARA: versão correspondente ao adaptador experimental'; else printf '%s\n' 'YARA: versão não suportada pelo adaptador atual'; incomplete=1; fi
 if [ -n "${COVIL_YARA_RULES:-}" ] && [ -r "${COVIL_YARA_RULES}" ] && [ -f "${COVIL_YARA_RULES}" ]; then printf '%s\n' 'YARA: arquivo de regras legível; licença e operação não verificadas'; else printf '%s\n' 'YARA: regras não configuradas ou inacessíveis'; incomplete=1; fi
 check_command OSV-Scanner osv-scanner
+case "$CHECK_VERSION" in *2.7.1*) printf '%s\n' 'OSV-Scanner: versão compatível com o adaptador';; *) printf '%s\n' 'OSV-Scanner: versão incompatível'; incomplete=1;; esac
 check_command Gitleaks gitleaks
-check_command Retire.js retire
+case "$CHECK_VERSION" in *8.30.1*) printf '%s\n' 'Gitleaks: versão compatível com o adaptador';; *) printf '%s\n' 'Gitleaks: versão incompatível'; incomplete=1;; esac
 check_command Semgrep semgrep
+case "$CHECK_VERSION" in *1.187.0*) printf '%s\n' 'Semgrep CE: versão compatível com o adaptador';; *) printf '%s\n' 'Semgrep CE: versão incompatível'; incomplete=1;; esac
+if command -v node >/dev/null 2>&1 && [ -r node_modules/retire/lib/cli.js ]; then
+  retire_version=$(timeout 10s node node_modules/retire/lib/cli.js --version 2>/dev/null || true)
+  if [ "$retire_version" = 6.1.2 ]; then printf 'Retire.js: instalado no lockfile e executável (%s); operacional: não testado\n' "$retire_version"; else printf 'Retire.js: versão incompatível ou consulta falhou (%s)\n' "${retire_version:-indisponível}"; incomplete=1; fi
+else printf '%s\n' 'Retire.js: dependência local ausente; operacional: não testado'; incomplete=1; fi
+if [ -n "${COVIL_OSV_DB:-}" ] && [ -d "$COVIL_OSV_DB" ] && [ -r "$COVIL_OSV_DB" ]; then printf '%s\n' 'OSV-Scanner: diretório de base configurado e legível; conteúdo, atualidade e compatibilidade não verificados'; else printf '%s\n' 'OSV-Scanner: COVIL_OSV_DB ausente ou inacessível'; incomplete=1; fi
+if [ -n "${COVIL_RETIRE_DB:-}" ] && [ -r "$COVIL_RETIRE_DB" ] && [ -f "$COVIL_RETIRE_DB" ]; then printf '%s\n' 'Retire.js: base local configurada e legível; licença, integridade e atualidade não verificadas'; else printf '%s\n' 'Retire.js: COVIL_RETIRE_DB ausente ou inacessível'; incomplete=1; fi
+if [ -n "${COVIL_SEMGREP_RULES:-}" ] && [ -r "$COVIL_SEMGREP_RULES" ] && [ -f "$COVIL_SEMGREP_RULES" ]; then printf '%s\n' 'Semgrep: arquivo local de regras legível; licença e validade não verificadas'; else printf '%s\n' 'Semgrep: COVIL_SEMGREP_RULES ausente ou inacessível'; incomplete=1; fi
 check_command bubblewrap bwrap
 check_command prlimit prlimit
 printf '%s\n' 'Demais bases, licenças, isolamento de namespaces e permissões de armazenamento: não verificados.'

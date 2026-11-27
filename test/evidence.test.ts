@@ -6,7 +6,7 @@ import { EvidenceStore } from '../src/deterministic/evidence-store.js';
 
 const hash = 'a'.repeat(64), config = 'b'.repeat(64), rules = 'c'.repeat(64);
 const identity: CacheIdentity = { owner: 'one', objectSha256: hash, inspector: 'text', version: '1', configurationSha256: config, rulesSha256: rules };
-const result: InspectorResult = { inspector: 'text', version: '1', status: 'completed', inputSha256: hash, configurationSha256: config, rulesSha256: rules, observedAt: '2026-01-01T00:00:00.000Z', durationMs: 3, findings: [], coverage: { examined: 1, skipped: 0 }, limitations: [], evidence: [] };
+const result: InspectorResult = { inspector: 'text', version: '1', status: 'completed', inputSha256: hash, configurationSha256: config, rulesSha256: rules, observedAt: '2026-01-01T00:00:00.000Z', durationMs: 3, findings: [], coverage: { examined: 1, skipped: 0, basis: 'tool-reported' }, limitations: [], evidence: [] };
 const now = Date.parse('2026-01-01T01:00:00.000Z');
 
 test('registry fixes the required inspection order without VirusTotal', () => {

@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import { join } from 'node:path';
+import type { InspectionBudget } from './budget.js';
+import { nodeRuntime } from './node-runtime.js';
 import type { InspectorId } from './contracts.js';
 
 type ExternalInspector = Exclude<InspectorId, 'covil-ast' | 'text'>;
@@ -10,12 +13,23 @@ const executables: Readonly<Record<ExternalInspector, string>> = Object.freeze({
 export type ProbeResult = { status: 'completed'; output: Buffer } | { status: 'failed'; reason: 'unavailable' | 'timeout' | 'cancelled' | 'output_limit' | 'execution_failed' };
 
 /** Only fixed --version probes are supported; this is not a scanner executor. */
-export async function probeVersion(id: ExternalInspector, signal?: AbortSignal): Promise<ProbeResult> {
+export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, budget?: InspectionBudget): Promise<ProbeResult> {
   if (process.platform !== 'linux' || !Object.hasOwn(executables, id)) return { status: 'failed', reason: 'unavailable' };
-  if (signal?.aborted) return { status: 'failed', reason: 'cancelled' };
-  const args = ['--as=536870912', '--cpu=10', '--nproc=4096', '--', '/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
+  const activeSignal = budget ? AbortSignal.any([...(signal ? [signal] : []), budget.deadlineSignal]) : signal;
+  try { budget?.claimProcess(activeSignal); } catch { return { status: 'failed', reason: 'cancelled' }; }
+  if (activeSignal?.aborted) return { status: 'failed', reason: 'cancelled' };
+  const addressSpace = id === 'retirejs' ? 8589934592 : id === 'osv-scanner' || id === 'semgrep' ? 4294967296 : 536870912;
+  const args = [`--as=${addressSpace}`, '--cpu=10', '--nproc=256', '--', '/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
     '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chdir', '/tmp',
-    '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin', '--', executables[id], '--version'];
+    '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin'];
+  if (id === 'retirejs') {
+    const modules = join(process.cwd(), 'node_modules');
+    args.push('--dir', '/opt', '--dir', '/opt/covil-node-modules');
+    for (const name of ['retire', 'astronomical', 'commander', 'walkdir', 'zod']) args.push('--ro-bind', join(modules, name), `/opt/covil-node-modules/${name}`);
+    const runtime = nodeRuntime();
+    if (runtime.mountSource && runtime.mountTarget) args.push('--dir', '/opt/covil-node-runtime', '--dir', '/opt/covil-node-runtime/bin', '--ro-bind', runtime.mountSource, runtime.mountTarget);
+    args.push('--', runtime.executable, '/opt/covil-node-modules/retire/lib/cli.js', '--version');
+  } else args.push('--', executables[id], '--version');
   return new Promise(resolve => {
     const child = spawn('/usr/bin/prlimit', args, { shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: '/usr/bin', LANG: 'C.UTF-8' } });
     let done = false, reason: 'timeout' | 'cancelled' | 'output_limit' | undefined, size = 0;
@@ -27,8 +41,8 @@ export async function probeVersion(id: ExternalInspector, signal?: AbortSignal):
     };
     const timer = setTimeout(() => stop('timeout'), 15_000);
     const abort = () => stop('cancelled');
-    signal?.addEventListener('abort', abort, { once: true });
-    const finish = (value: ProbeResult) => { if (done) return; done = true; clearTimeout(timer); signal?.removeEventListener('abort', abort); resolve(value); };
+    activeSignal?.addEventListener('abort', abort, { once: true });
+    const finish = (value: ProbeResult) => { if (done) return; done = true; clearTimeout(timer); activeSignal?.removeEventListener('abort', abort); resolve(value); };
     const collect = (part: Buffer) => {
       size += part.length;
       if (size > 16_384) { stop('output_limit'); return; }
@@ -37,6 +51,6 @@ export async function probeVersion(id: ExternalInspector, signal?: AbortSignal):
     child.stdout.on('data', collect); child.stderr.on('data', collect);
     child.once('error', () => finish({ status: 'failed', reason: reason ?? 'unavailable' }));
     child.once('close', code => finish(reason ? { status: 'failed', reason } : code === 0 ? { status: 'completed', output: Buffer.concat(chunks) } : { status: 'failed', reason: 'execution_failed' }));
-    if (signal?.aborted) abort();
+    if (activeSignal?.aborted) abort();
   });
 }
