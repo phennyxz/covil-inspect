@@ -72,17 +72,114 @@ export function parseOsvOutput(bytes: Buffer, paths?: ReadonlySet<string>): Pars
 }
 
 export function parseGitleaksOutput(bytes: Buffer, paths?: ReadonlySet<string>): Parsed {
-  const data = parseJson(bytes);
+  const sanitized = sanitizeGitleaksJson(bytes);
+  if (!sanitized) return { findings: [], valid: false };
+  const data = parseJson(sanitized);
   if (!Array.isArray(data)) return { findings: [], valid: false };
   const findings: NormalizedFinding[] = [];
   for (const raw of data) {
     const item = object(raw);
     // Never persist Secret/Match, even when a tool version unexpectedly ignores --redact.
-    const normalized = finding('secret-indicator', item?.RuleID ?? item?.Description ?? 'secret', item?.File, item?.StartLine, undefined, paths);
+    const ruleId = typeof item?.RuleID === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(item.RuleID) ? item.RuleID : 'secret-indicator';
+    const normalized = finding('secret-indicator', ruleId, item?.File, item?.StartLine, undefined, paths);
     if (!normalized || findings.length >= 1024) return { findings, valid: false };
     findings.push(normalized);
   }
   return { findings, valid: true };
+}
+
+/** Copies JSON while replacing sensitive fields without decoding their values into JS strings. */
+export function sanitizeGitleaksJson(bytes: Buffer): Buffer | undefined {
+  const parts: Buffer[] = [];
+  const sensitive = new Set(['secret', 'match', 'fingerprint']);
+  let cursor = 0, nodes = 0;
+  const whitespace = () => { while (cursor < bytes.length && [0x20, 0x09, 0x0a, 0x0d].includes(bytes[cursor]!)) cursor++; };
+  const stringEnd = (start: number): number => {
+    if (bytes[start] !== 0x22) throw new Error('json_string');
+    for (let i = start + 1; i < bytes.length; i++) {
+      if (bytes[i] === 0x5c) { i++; continue; }
+      if (bytes[i] === 0x22) return i + 1;
+      if (bytes[i]! < 0x20) throw new Error('json_control');
+    }
+    throw new Error('json_string');
+  };
+  const append = (start: number, end: number) => { parts.push(bytes.subarray(start, end)); };
+  const parseString = (): string => {
+    const start = cursor, end = stringEnd(start);
+    const value = JSON.parse(bytes.subarray(start, end).toString('utf8')) as unknown;
+    if (typeof value !== 'string') throw new Error('json_key');
+    cursor = end;
+    return value;
+  };
+  const value = (depth: number): void => {
+    if (++nodes > 50_000 || depth > 64) throw new Error('json_limit');
+    whitespace();
+    const start = cursor, token = bytes[cursor];
+    if (token === 0x7b) {
+      append(cursor++, cursor);
+      whitespace();
+      if (bytes[cursor] === 0x7d) { append(cursor, ++cursor); return; }
+      for (;;) {
+        whitespace();
+        const keyStart = cursor, key = parseString(), keyEnd = cursor;
+        append(keyStart, keyEnd); whitespace();
+        if (bytes[cursor++] !== 0x3a) throw new Error('json_colon');
+        append(keyEnd, cursor); whitespace();
+        if (sensitive.has(key.toLowerCase())) { skip(depth + 1); parts.push(Buffer.from('null')); }
+        else value(depth + 1);
+        whitespace();
+        const delimiter = bytes[cursor++];
+        if (delimiter === 0x7d) { append(cursor - 1, cursor); return; }
+        if (delimiter !== 0x2c) throw new Error('json_object');
+        append(cursor - 1, cursor);
+      }
+    }
+    if (token === 0x5b) {
+      append(cursor++, cursor); whitespace();
+      if (bytes[cursor] === 0x5d) { append(cursor, ++cursor); return; }
+      for (;;) {
+        value(depth + 1); whitespace();
+        const delimiter = bytes[cursor++];
+        if (delimiter === 0x5d) { append(cursor - 1, cursor); return; }
+        if (delimiter !== 0x2c) throw new Error('json_array');
+        append(cursor - 1, cursor);
+      }
+    }
+    if (token === 0x22) { const end = stringEnd(cursor); append(cursor, end); cursor = end; return; }
+    while (cursor < bytes.length && ![0x20, 0x09, 0x0a, 0x0d, 0x2c, 0x5d, 0x7d].includes(bytes[cursor]!)) cursor++;
+    if (cursor === start) throw new Error('json_value');
+    append(start, cursor);
+  };
+  const skip = (depth: number): void => {
+    if (depth > 64 || ++nodes > 50_000) throw new Error('json_limit');
+    whitespace();
+    const token = bytes[cursor];
+    if (token === 0x22) { cursor = stringEnd(cursor); return; }
+    if (token === 0x7b || token === 0x5b) {
+      const objectValue = token === 0x7b, close = objectValue ? 0x7d : 0x5d;
+      cursor++; whitespace();
+      if (bytes[cursor] === close) { cursor++; return; }
+      for (;;) {
+        whitespace();
+        if (objectValue) {
+          cursor = stringEnd(cursor); whitespace();
+          if (bytes[cursor++] !== 0x3a) throw new Error('json_colon');
+        }
+        skip(depth + 1); whitespace();
+        const delimiter = bytes[cursor++];
+        if (delimiter === close) return;
+        if (delimiter !== 0x2c) throw new Error('json_container');
+      }
+    }
+    const start = cursor;
+    while (cursor < bytes.length && ![0x20, 0x09, 0x0a, 0x0d, 0x2c, 0x5d, 0x7d].includes(bytes[cursor]!)) cursor++;
+    if (cursor === start) throw new Error('json_value');
+  };
+  try {
+    value(0); whitespace();
+    if (cursor !== bytes.length) return undefined;
+    return Buffer.concat(parts);
+  } catch { return undefined; }
 }
 
 export function parseRetireOutput(bytes: Buffer, paths?: ReadonlySet<string>): Parsed {
@@ -201,15 +298,22 @@ async function runAdapter(id: AdapterId, config: ExternalToolConfig, inputDirect
     const output = id === 'osv-scanner' ? await runScan({ kind: id, inputDirectory, databaseDirectory: databaseDirectory! }, signal, budget)
       : id === 'gitleaks' ? await runScan({ kind: id, inputDirectory }, signal, budget)
       : id === 'retirejs' ? await runScan({ kind: id, inputDirectory, databaseDirectory: databaseDirectory! }, signal, budget)
-      : await withMaterializedFiles(new Map([['semgrep.yml', await readConfigFile(rulesDirectory!, budget, signal)]]), directory => runScan({ kind: id, inputDirectory, rulesDirectory: directory }, signal, budget));
+      : await withMaterializedFiles(new Map([['semgrep.yml', await readConfigFile(rulesDirectory!, budget, signal)]]), directory => runScan({ kind: id, inputDirectory, rulesDirectory: directory }, signal, budget), budget, signal);
     // Gitleaks output contains secret material in some versions despite redaction options.
     const evidence = id === 'gitleaks' ? [] : [store.put(output.stdout, 'application/json'), ...(output.stderr.length ? [store.put(output.stderr, 'text/plain')] : [])];
-    if (output.failure || ![0, 1].includes(output.code ?? -1)) return result('failed', [output.failure ?? 'scan_failed'], [], evidence);
+    if (output.failure || ![0, 1].includes(output.code ?? -1)) {
+      if (id === 'gitleaks') { output.stdout.fill(0); output.stderr.fill(0); }
+      return result('failed', [output.failure ?? 'scan_failed'], [], evidence);
+    }
     let parsed: Parsed;
     try {
       parsed = id === 'osv-scanner' ? parseOsvOutput(output.stdout, paths) : id === 'gitleaks' ? parseGitleaksOutput(output.stdout, paths)
         : id === 'retirejs' ? parseRetireOutput(output.stdout, paths) : parseSemgrepOutput(output.stdout, paths);
-    } catch { return result('failed', ['invalid_tool_output'], [], evidence); }
+    } catch {
+      if (id === 'gitleaks') { output.stdout.fill(0); output.stderr.fill(0); }
+      return result('failed', ['invalid_tool_output'], [], evidence);
+    }
+    if (id === 'gitleaks') { output.stdout.fill(0); output.stderr.fill(0); }
     if (!parsed.valid) return result('failed', ['invalid_tool_output'], parsed.findings, evidence);
     const safeFindings = id === 'gitleaks' ? parsed.findings.map(f => ({ ...f, value: 'secret detected' })) : parsed.findings;
     const normalizedEvidence = id === 'gitleaks' ? [store.put(Buffer.from(JSON.stringify(safeFindings)), 'application/json')] : evidence;

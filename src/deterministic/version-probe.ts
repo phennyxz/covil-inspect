@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import type { InspectionBudget } from './budget.js';
 import { nodeRuntime } from './node-runtime.js';
+import { isNamespaceSetupFailure } from './sandbox-failure.js';
 import type { InspectorId } from './contracts.js';
 
 type ExternalInspector = Exclude<InspectorId, 'covil-ast' | 'text'>;
@@ -10,7 +11,7 @@ const executables: Readonly<Record<ExternalInspector, string>> = Object.freeze({
   gitleaks: '/usr/bin/gitleaks', retirejs: '/usr/bin/retire', semgrep: '/usr/bin/semgrep',
 });
 
-export type ProbeResult = { status: 'completed'; output: Buffer } | { status: 'failed'; reason: 'unavailable' | 'timeout' | 'cancelled' | 'output_limit' | 'execution_failed' };
+export type ProbeResult = { status: 'completed'; output: Buffer } | { status: 'failed'; reason: 'unavailable' | 'timeout' | 'cancelled' | 'output_limit' | 'execution_failed' | 'sandbox_unavailable' };
 
 /** Only fixed --version probes are supported; this is not a scanner executor. */
 export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, budget?: InspectionBudget): Promise<ProbeResult> {
@@ -50,7 +51,10 @@ export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, 
     };
     child.stdout.on('data', collect); child.stderr.on('data', collect);
     child.once('error', () => finish({ status: 'failed', reason: reason ?? 'unavailable' }));
-    child.once('close', code => finish(reason ? { status: 'failed', reason } : code === 0 ? { status: 'completed', output: Buffer.concat(chunks) } : { status: 'failed', reason: 'execution_failed' }));
+    child.once('close', code => {
+      const output = Buffer.concat(chunks);
+      finish(reason ? { status: 'failed', reason } : code === 0 ? { status: 'completed', output } : { status: 'failed', reason: isNamespaceSetupFailure(output) ? 'sandbox_unavailable' : 'execution_failed' });
+    });
     if (activeSignal?.aborted) abort();
   });
 }

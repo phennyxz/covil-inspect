@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseGitleaksOutput, parseOsvOutput, parseRetireOutput, parseSemgrepOutput } from '../src/deterministic/external-adapters.js';
+import { parseGitleaksOutput, parseOsvOutput, parseRetireOutput, parseSemgrepOutput, sanitizeGitleaksJson } from '../src/deterministic/external-adapters.js';
 import { InspectionBudget } from '../src/deterministic/budget.js';
 import { runScan } from '../src/deterministic/executor.js';
+import { isNamespaceSetupFailure } from '../src/deterministic/sandbox-failure.js';
 
 const paths = new Set(['deps/package-lock.json', 'assets/cow (1).js']);
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
@@ -21,6 +22,11 @@ test('Gitleaks normalization never retains the secret or match fields', () => {
   assert.equal(parsed.valid, true);
   assert.equal(parsed.findings[0]?.location.path, 'assets/cow (1).js');
   assert.equal(JSON.stringify(parsed.findings).includes('TEST_ONLY_secret_123'), false);
+  const sensitiveBytes = json([{ RuleID: 'generic-api-key', File: '/input/assets/cow (1).js', Secret: 'TEST_ONLY_secret_123', Match: 'token=TEST_ONLY_secret_123', Fingerprint: 'TEST_ONLY_secret_123' }]);
+  const sanitized = sanitizeGitleaksJson(sensitiveBytes);
+  assert.ok(sanitized);
+  assert.equal(sanitized.toString('utf8').includes('TEST_ONLY_secret_123'), false);
+  assert.equal(parseGitleaksOutput(Buffer.from('{"Secret":'), paths).valid, false);
   assert.equal(parseGitleaksOutput(json([{ RuleID: 'x', File: '/input/../../etc/passwd', Secret: 'not persisted' }]), paths).valid, false);
   assert.equal(parseGitleaksOutput(json({ error: 'invalid' }), paths).valid, false);
 });
@@ -52,4 +58,20 @@ test('aggregate budget bounds process count, configuration reads and cancellatio
   const cancelled = new AbortController(); cancelled.abort();
   const output = await runScan({ kind: 'gitleaks', inputDirectory: '/tmp' }, cancelled.signal);
   assert.equal(output.failure, 'cancelled');
+});
+
+test('Bubblewrap namespace denials are classified without exposing native stderr', () => {
+  assert.equal(isNamespaceSetupFailure(Buffer.from('bwrap: No permissions to create new namespace')), true);
+  assert.equal(isNamespaceSetupFailure(Buffer.from('operation not permitted while setting up namespace')), true);
+  assert.equal(isNamespaceSetupFailure(Buffer.from('scanner found no issues')), false);
+});
+
+test('aggregate byte and entry budgets enforce the approved HOM-002 limits', () => {
+  const budget = new InspectionBudget();
+  budget.chargeInputBytes(64 * 1024 * 1024);
+  assert.throws(() => budget.chargeInputBytes(1), /inspection_input_budget/);
+  budget.chargeExpandedBytes(256 * 1024 * 1024, 4096);
+  assert.throws(() => budget.chargeExpandedBytes(1, 0), /inspection_expanded_budget/);
+  budget.chargeMaterializedBytes(256 * 1024 * 1024);
+  assert.throws(() => budget.chargeMaterializedBytes(1), /inspection_materialization_budget/);
 });

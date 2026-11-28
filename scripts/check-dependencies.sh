@@ -51,7 +51,14 @@ if [ -n "${COVIL_OSV_DB:-}" ] && [ -d "$COVIL_OSV_DB" ] && [ -r "$COVIL_OSV_DB" 
 if [ -n "${COVIL_RETIRE_DB:-}" ] && [ -r "$COVIL_RETIRE_DB" ] && [ -f "$COVIL_RETIRE_DB" ]; then printf '%s\n' 'Retire.js: base local configurada e legível; licença, integridade e atualidade não verificadas'; else printf '%s\n' 'Retire.js: COVIL_RETIRE_DB ausente ou inacessível'; incomplete=1; fi
 if [ -n "${COVIL_SEMGREP_RULES:-}" ] && [ -r "$COVIL_SEMGREP_RULES" ] && [ -f "$COVIL_SEMGREP_RULES" ]; then printf '%s\n' 'Semgrep: arquivo local de regras legível; licença e validade não verificadas'; else printf '%s\n' 'Semgrep: COVIL_SEMGREP_RULES ausente ou inacessível'; incomplete=1; fi
 check_command bubblewrap bwrap
+if command -v bwrap >/dev/null 2>&1; then
+  if timeout 5s bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev -- /usr/bin/true >/dev/null 2>&1; then
+    printf '%s\n' 'Bubblewrap: namespace de teste criado; isso não valida o perfil completo de inspeção.'
+  else
+    printf '%s\n' 'Bubblewrap: falha ao criar namespace de teste; inspeções externas ficarão failed até correção administrativa da política local.'
+    incomplete=1
+  fi
+fi
 check_command prlimit prlimit
-printf '%s\n' 'Demais bases, licenças, isolamento de namespaces e permissões de armazenamento: não verificados.'
-printf '%s\n' 'Nenhuma inspeção de fixture foi executada; instalado/configurado não significa operacional.'
+printf '%s\n' 'Nenhum scan de fixture foi executado; bases, licenças, integridade/atualidade de regras e permissões da quarentena em uso devem ser verificados separadamente.'
 exit "$((incomplete * 2))"

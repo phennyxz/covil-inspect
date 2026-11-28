@@ -5,6 +5,9 @@ export class InspectionBudget {
   readonly startedAt = performance.now();
   readonly deadlineSignal: AbortSignal;
   private configBytes = 0;
+  private inputBytes = 0;
+  private expandedBytes = 0;
+  private materializedBytes = 0;
   private processes = 0;
   private metadataEntries = 0;
 
@@ -23,6 +26,25 @@ export class InspectionBudget {
     this.configBytes += bytes;
   }
 
+  chargeInputBytes(bytes: number, signal?: AbortSignal): void {
+    this.check(signal);
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > 64 * 1024 * 1024 - this.inputBytes) throw new RangeError('inspection_input_budget');
+    this.inputBytes += bytes;
+  }
+
+  chargeExpandedBytes(bytes: number, entries: number, signal?: AbortSignal): void {
+    this.check(signal);
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > 256 * 1024 * 1024 - this.expandedBytes || !Number.isSafeInteger(entries) || entries < 0 || entries > 4096 - this.metadataEntries) throw new RangeError('inspection_expanded_budget');
+    this.expandedBytes += bytes;
+    this.metadataEntries += entries;
+  }
+
+  chargeMaterializedBytes(bytes: number, signal?: AbortSignal): void {
+    this.check(signal);
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > 256 * 1024 * 1024 - this.materializedBytes) throw new RangeError('inspection_materialization_budget');
+    this.materializedBytes += bytes;
+  }
+
   claimMetadataEntry(signal?: AbortSignal): void {
     this.check(signal);
     if (++this.metadataEntries > this.limits.configEntries) throw new RangeError('inspection_config_metadata_budget');
@@ -33,5 +55,5 @@ export class InspectionBudget {
     if (++this.processes > this.limits.processes) throw new RangeError('inspection_process_budget');
   }
 
-  snapshot() { return { elapsedMs: performance.now() - this.startedAt, configBytesRead: this.configBytes, processes: this.processes, configMetadataEntries: this.metadataEntries, limits: this.limits } as const; }
+  snapshot() { return { elapsedMs: performance.now() - this.startedAt, inputBytesRead: this.inputBytes, expandedBytes: this.expandedBytes, materializedBytes: this.materializedBytes, configBytesRead: this.configBytes, processes: this.processes, configMetadataEntries: this.metadataEntries, limits: this.limits, cache: 'disabled' as const } as const; }
 }

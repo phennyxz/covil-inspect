@@ -37,6 +37,7 @@ test('diagnostic reports absent tools and incomplete status without installing',
     assert.match(result.stdout, /ClamAV: ausente/);
     assert.match(result.stdout, /YARA: ausente/);
     assert.match(result.stdout, /operacional: não testado/);
+    assert.match(result.stdout, /Bubblewrap: namespace de teste criado/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { isAbsolute, join } from 'node:path';
 import type { InspectionBudget } from './budget.js';
 import { nodeRuntime } from './node-runtime.js';
+import { isNamespaceSetupFailure } from './sandbox-failure.js';
 
 export type ScanRequest =
   | { kind: 'clamav'; inputDirectory: string }
@@ -25,7 +26,8 @@ export async function runScan(request: ScanRequest, signal?: AbortSignal, budget
     '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--ro-bind', request.inputDirectory, '/input'];
   if (request.kind === 'clamav') args.push('--ro-bind', '/var/lib/clamav', '/db', '--dir', '/etc', '--dir', '/etc/clamav', '--ro-bind', '/etc/clamav/certs', '/etc/clamav/certs');
   if (request.kind === 'yara' || request.kind === 'semgrep') args.push('--ro-bind', request.rulesDirectory, '/rules');
-  if (request.kind === 'osv-scanner' || request.kind === 'retirejs') args.push('--ro-bind', request.databaseDirectory, '/db');
+  if (request.kind === 'osv-scanner') args.push('--ro-bind', request.databaseDirectory, '/db');
+  if (request.kind === 'retirejs') args.push('--dir', '/db', '--ro-bind', request.databaseDirectory, '/db/jsrepository.json');
   if (request.kind === 'retirejs') {
     const modules = join(process.cwd(), 'node_modules');
     args.push('--dir', '/opt', '--dir', '/opt/covil-node-modules');
@@ -50,7 +52,7 @@ export async function runScan(request: ScanRequest, signal?: AbortSignal, budget
     activeSignal?.addEventListener('abort', abort, { once: true });
     const collect = (target: Buffer[]) => (bytes: Buffer) => { size += bytes.length; if (size > 1024 * 1024) stop('output_limit'); else target.push(bytes); };
     child.stdout.on('data', collect(stdout)); child.stderr.on('data', collect(stderr));
-    const finish = (code: number | null, error?: string) => { if (finished) return; finished = true; clearTimeout(timer); activeSignal?.removeEventListener('abort', abort); const issue = failure ?? error; resolve({ code, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr), ...(issue === undefined ? {} : { failure: issue }) }); };
+    const finish = (code: number | null, error?: string) => { if (finished) return; finished = true; clearTimeout(timer); activeSignal?.removeEventListener('abort', abort); const out = Buffer.concat(stdout), err = Buffer.concat(stderr); if (request.kind === 'gitleaks') { for (const chunk of stdout) chunk.fill(0); for (const chunk of stderr) chunk.fill(0); } const issue = failure ?? error ?? (code !== 0 && isNamespaceSetupFailure(err) ? 'sandbox_unavailable' : undefined); resolve({ code, stdout: out, stderr: err, ...(issue === undefined ? {} : { failure: issue }) }); };
     child.once('error', () => finish(null, 'unavailable')); child.once('close', code => finish(code));
     if (activeSignal?.aborted) abort();
   });

@@ -33,8 +33,11 @@ export async function analyzeReadyObject(result: IngestionResult, quarantineDire
   if (result.status !== 'ready') throw new Error('HOM-002 readiness required');
   const budget = new InspectionBudget();
   const activeSignal = AbortSignal.any([...(signal ? [signal] : []), budget.deadlineSignal]);
+  budget.chargeInputBytes(result.receipt.size);
   const original = await readQuarantine(quarantineDirectory, result.receipt);
+  budget.check();
   const files = await readZip(original);
+  budget.chargeExpandedBytes([...files.values()].reduce((sum, bytes) => sum + bytes.length, 0), files.size);
   const sdp = validateSdp(files);
   validateVlg(sdp);
   const manifest = strictJson(files.get('manifest.json')!) as { capabilities: { required: string[]; optional: string[] } };
@@ -50,7 +53,7 @@ export async function analyzeReadyObject(result: IngestionResult, quarantineDire
     const retirejs = await inspectRetireJs(directory, paths, result.receipt.sha256, evidenceStore, externalTools, activeSignal, budget);
     const semgrep = await inspectSemgrep(directory, paths, result.receipt.sha256, evidenceStore, externalTools, activeSignal, budget);
     return [clamav, yara, osv, gitleaks, retirejs, semgrep] as const;
-  });
+  }, budget);
   const [clamav, yara, osv, gitleaks, retirejs, semgrep] = external;
   const startedAst = performance.now();
   const capabilityAnalysis = analyzeCapabilities(files, declared);

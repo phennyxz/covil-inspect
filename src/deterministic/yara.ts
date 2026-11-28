@@ -51,13 +51,13 @@ export async function inspectYara(directory: string, paths: ReadonlySet<string>,
       if (after.size !== info.size || after.mtimeMs !== info.mtimeMs || after.ctimeMs !== info.ctimeMs) return result('failed', ['yara_rules_changed']);
     } finally { await handle.close(); }
     rulesSha256 = createHash('sha256').update(bytes).digest('hex');
-    const output = await withMaterializedFiles(new Map([['rules.yar', bytes]]), ruleDirectory => runScan({ kind: 'yara', inputDirectory: directory, rulesDirectory: ruleDirectory }, signal, budget));
+    const output = await withMaterializedFiles(new Map([['rules.yar', bytes]]), ruleDirectory => runScan({ kind: 'yara', inputDirectory: directory, rulesDirectory: ruleDirectory }, signal, budget), budget, signal);
     const evidence = [store.put(output.stdout, 'text/plain'), store.put(output.stderr, 'text/plain')];
     if (output.failure || output.code !== 0) return result('failed', [output.failure ?? 'yara_scan_failed'], [], evidence);
     let parsed: ReturnType<typeof parseYaraOutput>;
     try { parsed = parseYaraOutput(output.stdout, paths); }
     catch { return result('failed', ['invalid_yara_output'], [], evidence); }
     if (!parsed.valid || output.stderr.length) return result('partial', ['yara_output_incomplete'], parsed.findings, evidence);
-    return result('partial', ['rules_license_operator_declared', 'yara_per_file_coverage_not_verified', 'overall_budget_not_enforced', 'newer_yara_release_unverified'], parsed.findings, evidence);
+    return result('partial', ['rules_license_operator_declared', 'yara_per_file_coverage_not_verified', 'newer_yara_release_unverified'], parsed.findings, evidence);
   } catch { return result('failed', ['yara_operational_failure']); }
 }

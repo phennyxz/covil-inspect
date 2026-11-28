@@ -77,6 +77,6 @@ export async function inspectClamAv(directory: string, paths: ReadonlySet<string
     catch { return result('failed', ['invalid_clamav_output'], [], evidence); }
     if (!parsed.complete || output.stderr.length) return result('partial', ['coverage_or_output_incomplete'], parsed.findings, evidence, parsed.examined);
     // Dataset freshness is not yet verified; do not imply complete mandatory coverage.
-    return result('partial', ['database_freshness_not_verified', 'engine_scan_limits_not_verified', 'overall_budget_not_enforced', 'newer_clamav_patch_available'], parsed.findings, evidence, parsed.examined);
+    return result('partial', ['database_freshness_not_verified', 'engine_scan_limits_not_verified', 'newer_clamav_patch_available'], parsed.findings, evidence, parsed.examined);
   } catch { return result('failed', ['clamav_operational_failure']); }
 }
