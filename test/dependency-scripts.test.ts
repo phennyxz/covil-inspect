@@ -98,3 +98,46 @@ test('Linux environment self-test emits per-check results and exits with its sum
   assert.ok([0, 1, 2].includes(invalid.status ?? -1));
   assert.match(invalid.stdout + invalid.stderr, /COVIL_EXECUTOR_NPROC deve ser inteiro entre 512 e 8192/);
 });
+
+test('self-test regressions cover bootstrap mounts, read-only proof, network parsing and persistent diagnostics', async () => {
+  const script = await readFile('scripts/self-test-environment.sh', 'utf8');
+  assert.match(script, /common_args=\(.*--ro-bind \/usr \/usr.*--proc \/proc.*--dev \/dev\)/);
+  assert.match(script, /minimal_args=\(--unshare-all "\$\{ns_common\[@\]\}" --setenv LC_ALL C -- \/usr\/bin\/true\)/);
+  assert.match(script, /readonly_args=.*SELFTEST_RO_PROBE_STARTED.*exit 73/);
+  assert.match(script, /covil_self_test_classify_failure "\$result_code" "\$result_error"/);
+  assert.match(script, /exit_code=\$result_code; causa=\$SELFTEST_FAILURE_CAUSE; erro=\$native_error/);
+  assert.match(script, /export LC_ALL=C/);
+  assert.doesNotMatch(script, /\$\(namespace_failure_cause/);
+
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-self-test-regression-'));
+  try {
+    const target = join(dir, 'write-probe');
+    const shell = String.raw`
+      source scripts/self-test-environment-lib.sh
+      lo_only=$'Inter-| Receive | Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      with_external=$'Inter-| Receive | Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n eth0: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0'
+      if covil_self_test_has_external_interface "$lo_only"; then exit 11; fi
+      if ! covil_self_test_has_external_interface "$with_external"; then exit 12; fi
+      if covil_self_test_readonly_probe_passed 1 '' "$PROBE_TARGET"; then exit 13; fi
+      if ! covil_self_test_readonly_probe_passed 73 'SELFTEST_RO_PROBE_STARTED' "$PROBE_TARGET"; then exit 14; fi
+      touch "$PROBE_TARGET"
+      if covil_self_test_readonly_probe_passed 73 'SELFTEST_RO_PROBE_STARTED' "$PROBE_TARGET"; then exit 15; fi
+      rm "$PROBE_TARGET"
+      resource_exhaustion_detected=0 permission_failure_detected=0
+      uid_task_count=427 executor_nproc=2048 apparmor_denial_count=0 apparmor_profile=unconfined apparmor_userns_value=0
+      covil_self_test_classify_failure 1 'bwrap: Creating new namespace failed: Resource temporarily unavailable'
+      [[ $resource_exhaustion_detected == 1 && $permission_failure_detected == 0 && $SELFTEST_FAILURE_CAUSE == *'427'* ]] || exit 16
+      resource_exhaustion_detected=0 permission_failure_detected=0
+      covil_self_test_classify_failure 1 'permission denied'
+      [[ $resource_exhaustion_detected == 0 && $permission_failure_detected == 1 ]] || exit 17
+      covil_self_test_classify_failure 2 'unrelated file lookup failed'
+      [[ $SELFTEST_FAILURE_CAUSE == *'causa não atribuída a namespace'* ]] || exit 18
+      HOME=/home/private-user SELFTEST_TEMP_DIR=/tmp/private-diagnostic-path
+      message=$(covil_self_test_sanitize_error '/home/private-user /tmp/private-diagnostic-path diagnostic failure')
+      message_size=$(printf %s "$message" | wc -c)
+      [[ $message != *'/home/private-user'* && $message != *'/tmp/private-diagnostic-path'* && $message_size -le 240 ]] || exit 19
+    `;
+    const result = spawnSync('/bin/bash', ['-c', shell], { encoding: 'utf8', env: { ...process.env, PROBE_TARGET: target } });
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

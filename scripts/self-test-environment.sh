@@ -2,11 +2,17 @@
 # Read-only, unprivileged diagnostics for the local HOM-003 Bubblewrap executor.
 set -u -o pipefail
 umask 077
+export LC_ALL=C
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=scripts/self-test-environment-lib.sh
+source "$script_dir/self-test-environment-lib.sh"
 
 failures=0
 skips=0
 resource_exhaustion_detected=0
 permission_failure_detected=0
+SELFTEST_FAILURE_CAUSE='diagnóstico inconclusivo'
 work_dir=
 result_code=0
 result_output=
@@ -39,33 +45,20 @@ apparmor_denials_accessible() {
   timeout 5s journalctl -k -n 1 --no-pager >/dev/null 2>&1
 }
 
-namespace_failure_cause() {
-  local error_text=${1,,}
-  if [[ "$error_text" == *'resource temporarily unavailable'* || "$error_text" == *'too many processes'* || "$error_text" == *'cannot allocate memory'* ]]; then
-    resource_exhaustion_detected=1
-    printf 'esgotamento de recursos: %s tarefas/threads atuais no UID; RLIMIT_NPROC=%s é compartilhado por processos do UID' "${uid_task_count:-desconhecido}" "${executor_nproc:-desconhecido}"
-  elif [[ "$error_text" == *'permission denied'* || "$error_text" == *'operation not permitted'* || "$error_text" == *'no permissions'* ]] && (( apparmor_denial_count > 0 )); then
-    permission_failure_detected=1
-    printf '%s' 'negação AppArmor confirmada por evento relevante recente do kernel'
-  elif [[ "$error_text" == *'permission denied'* || "$error_text" == *'operation not permitted'* || "$error_text" == *'no permissions'* ]] && [[ ${apparmor_userns_value:-} == 1 && "$apparmor_profile" == *bwrap* ]]; then
-    permission_failure_detected=1
-    printf '%s' 'negação de permissões provavelmente associada ao AppArmor; evento não confirmado'
-  elif [[ "$error_text" == *'permission denied'* || "$error_text" == *'operation not permitted'* || "$error_text" == *'no permissions'* ]]; then
-    permission_failure_detected=1
-    printf '%s' 'negação de permissões; causa inconclusiva entre kernel, AppArmor e sandbox externo'
-  elif (( apparmor_denial_count > 0 )); then
-    printf '%s' 'restrição do AppArmor: há negação relevante recente no log do kernel'
-  elif [[ ${apparmor_userns_value:-} == 1 && "$apparmor_profile" == *bwrap* ]]; then
-    printf '%s' 'restrição provável do AppArmor: política de user namespaces ativa e processo no perfil confinado do Bubblewrap; auditoria não confirmou o evento'
-  elif [[ ${userns_clone_value:-} == 0 || ${max_userns_value:-} == 0 ]]; then
-    printf '%s' 'restrição do kernel: criação de user namespace desabilitada ou sem quota'
-  elif [[ "$error_text" == *'unknown option'* || "$error_text" == *'unrecognized option'* || "$error_text" == *'invalid option'* ]]; then
-    printf '%s' 'incompatibilidade do executor: Bubblewrap não reconheceu uma opção usada no ensaio'
-  elif [[ ${external_sandbox_detected:-0} == 1 ]]; then
-    printf '%s' 'possível restrição do sandbox externo; o log não permite atribuição mais específica'
-  else
-    printf '%s' 'diagnóstico inconclusivo: falha de namespace sem evidência suficiente para atribuir a causa'
-  fi
+report_command_failure() {
+  local check=$1 detail=$2 native_error raw_error=$result_error
+  covil_self_test_classify_failure "$result_code" "$result_error"
+  [[ -n "$raw_error" ]] || raw_error=$result_output
+  native_error=$(covil_self_test_sanitize_error "$raw_error")
+  [[ -n "$native_error" ]] || native_error='nenhuma mensagem nativa capturada'
+  report FAIL "$check" "exit_code=$result_code; causa=$SELFTEST_FAILURE_CAUSE; erro=$native_error; $detail"
+}
+
+report_assertion_failure() {
+  local check=$1 detail=$2 native_error
+  native_error=$(covil_self_test_sanitize_error "$result_error")
+  [[ -n "$native_error" ]] || native_error='nenhuma mensagem stderr capturada'
+  report FAIL "$check" "exit_code=$result_code; erro=$native_error; $detail"
 }
 
 cleanup_workdir() {
@@ -106,6 +99,7 @@ else
   report FAIL 'identidade e privilégios' "uid=$uid gid=$gid grupos numéricos=$groups; execute como usuário comum"
 fi
 if command -v mktemp >/dev/null 2>&1 && work_dir=$(mktemp -d "${TMPDIR:-/tmp}/covil-self-test.XXXXXX" 2>/dev/null); then
+  SELFTEST_TEMP_DIR=$work_dir
   chmod 700 "$work_dir" 2>/dev/null || true
 else
   work_dir=
@@ -220,14 +214,14 @@ bwrap_path=$(command -v bwrap 2>/dev/null || true)
 prlimit_path=$(command -v prlimit 2>/dev/null || true)
 if [[ -n "$bwrap_path" ]]; then
   capture "$bwrap_path" --version
-  if (( result_code == 0 )); then report PASS 'Bubblewrap instalado' "${result_output:0:100} ($bwrap_path)"; else report FAIL 'Bubblewrap instalado' 'a consulta de versão falhou'; fi
+  if (( result_code == 0 )); then report PASS 'Bubblewrap instalado' "${result_output:0:100} ($bwrap_path)"; else report_command_failure 'Bubblewrap instalado' 'a consulta de versão falhou'; fi
   if [[ "$bwrap_path" == /usr/bin/bwrap ]]; then report PASS 'caminho do Bubblewrap do executor' '/usr/bin/bwrap disponível'; else report FAIL 'caminho do Bubblewrap do executor' "encontrado em $bwrap_path; HOM-003 fixa /usr/bin/bwrap"; fi
 else
   report FAIL 'Bubblewrap instalado' 'dependência ausente; testes que a exigem serão skipped'
 fi
 if [[ -n "$prlimit_path" ]]; then
   capture "$prlimit_path" --version
-  if (( result_code == 0 )); then report PASS 'prlimit instalado' "${result_output:0:120} ($prlimit_path)"; else report FAIL 'prlimit instalado' 'a consulta de versão falhou'; fi
+  if (( result_code == 0 )); then report PASS 'prlimit instalado' "${result_output:0:120} ($prlimit_path)"; else report_command_failure 'prlimit instalado' 'a consulta de versão falhou'; fi
   if [[ "$prlimit_path" == /usr/bin/prlimit ]]; then report PASS 'caminho do prlimit do executor' '/usr/bin/prlimit disponível'; else report FAIL 'caminho do prlimit do executor' "encontrado em $prlimit_path; HOM-003 fixa /usr/bin/prlimit"; fi
 else
   report FAIL 'prlimit instalado' 'dependência ausente; teste de limites será skipped'
@@ -268,44 +262,57 @@ else
     capture timeout 8s "$bwrap_path" --unshare-user "${ns_common[@]}" -- /usr/bin/readlink /proc/self/ns/user
     if (( result_code == 0 )) && [[ -n "$host_userns" && "$result_output" != "$host_userns" ]]; then
       report PASS 'user namespace isolado' 'namespace criado e ID diferente do processo host'
-    elif (( result_code != 0 )); then report FAIL 'user namespace isolado' "$(namespace_failure_cause "$result_error")"; else report FAIL 'user namespace isolado' 'namespace ID não mudou ou não pôde ser lido'; fi
+    elif (( result_code != 0 )); then report_command_failure 'user namespace isolado' 'o comando de namespace não concluiu'; else report_assertion_failure 'user namespace isolado' 'o comando iniciou, mas o ID de namespace não mudou ou não pôde ser lido'; fi
 
     capture timeout 8s "$bwrap_path" --unshare-user --unshare-net "${ns_common[@]}" -- /usr/bin/readlink /proc/self/ns/net
     network_namespace_id=$result_output
     if (( result_code == 0 )) && [[ -n "$host_netns" && "$network_namespace_id" != "$host_netns" ]]; then
       report PASS 'network namespace isolado' 'namespace criado e ID diferente do processo host'
-    elif (( result_code != 0 )); then report FAIL 'network namespace isolado' "$(namespace_failure_cause "$result_error")"; else report FAIL 'network namespace isolado' 'namespace ID não mudou ou não pôde ser lido'; fi
+    elif (( result_code != 0 )); then report_command_failure 'network namespace isolado' 'o comando de namespace não concluiu'; else report_assertion_failure 'network namespace isolado' 'o comando iniciou, mas o ID de namespace não mudou ou não pôde ser lido'; fi
 
     capture timeout 8s "$bwrap_path" --unshare-user "${ns_common[@]}" -- /usr/bin/readlink /proc/self/ns/mnt
     if (( result_code == 0 )) && [[ -n "$host_mntns" && "$result_output" != "$host_mntns" ]]; then
       report PASS 'mount namespace isolado' 'namespace criado e ID diferente do processo host'
-    elif (( result_code != 0 )); then report FAIL 'mount namespace isolado' "$(namespace_failure_cause "$result_error")"; else report FAIL 'mount namespace isolado' 'namespace ID não mudou ou não pôde ser lido'; fi
+    elif (( result_code != 0 )); then report_command_failure 'mount namespace isolado' 'o comando de namespace não concluiu'; else report_assertion_failure 'mount namespace isolado' 'o comando iniciou, mas o ID de namespace não mudou ou não pôde ser lido'; fi
 
-    capture timeout 8s "$bwrap_path" --unshare-all --die-with-parent --new-session -- /usr/bin/true
-    if (( result_code == 0 )); then report PASS 'execução mínima Bubblewrap' 'bwrap --unshare-all executou /usr/bin/true'; else report FAIL 'execução mínima Bubblewrap' "$(namespace_failure_cause "$result_error")"; fi
+    minimal_args=(--unshare-all "${ns_common[@]}" --setenv LC_ALL C -- /usr/bin/true)
+    capture timeout 8s "$bwrap_path" "${minimal_args[@]}"
+    if (( result_code == 0 )); then report PASS 'execução mínima Bubblewrap' 'bwrap --unshare-all montou /usr e dependências e executou /usr/bin/true'; else report_command_failure 'execução mínima Bubblewrap' 'o comando mínimo com mount de /usr falhou'; fi
 
     if [[ "$bwrap_path" == /usr/bin/bwrap && "$prlimit_path" == /usr/bin/prlimit && -d "$work_dir/fixture" ]]; then
-      executor_args=(--unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin --setenv OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY /db --setenv SEMGREP_SEND_METRICS off -- /usr/bin/true)
+      executor_args=(--unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin --setenv LC_ALL C --setenv OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY /db --setenv SEMGREP_SEND_METRICS off -- /usr/bin/true)
       capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc="$executor_nproc" -- /usr/bin/bwrap "${executor_args[@]}"
-      if (( result_code == 0 )); then report PASS 'opções do executor HOM-003' 'Bubblewrap iniciou com as mesmas opções e montagens essenciais do executor'; else report FAIL 'opções do executor HOM-003' "$(namespace_failure_cause "$result_error")"; fi
+      if (( result_code == 0 )); then report PASS 'opções do executor HOM-003' 'Bubblewrap iniciou com as mesmas opções e montagens essenciais do executor'; else report_command_failure 'opções do executor HOM-003' 'a inicialização com configuração completa falhou'; fi
 
-      capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc="$executor_nproc" -- /usr/bin/bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin -- /usr/bin/touch /input/write-probe
-      if (( result_code != 0 )) && [[ ! -e "$work_dir/fixture/write-probe" ]] && [[ "${result_error,,}" == *'read-only file system'* || "${result_error,,}" == *'permission denied'* ]]; then
-        report PASS 'montagem somente para leitura' 'fixture não pôde ser alterada dentro do sandbox'
-      elif (( result_code == 0 )) || [[ -e "$work_dir/fixture/write-probe" ]]; then report FAIL 'montagem somente para leitura' 'o sandbox permitiu gravar na fixture'; else report FAIL 'montagem somente para leitura' "$(namespace_failure_cause "$result_error")"; fi
+      readonly_args=(--unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin --setenv LC_ALL C -- /usr/bin/dash -c 'printf "%s\n" SELFTEST_RO_PROBE_STARTED; if printf probe > /input/write-probe 2>/dev/null; then exit 0; else exit 73; fi')
+      capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc="$executor_nproc" -- /usr/bin/bwrap "${readonly_args[@]}"
+      if covil_self_test_readonly_probe_passed "$result_code" "$result_output" "$work_dir/fixture/write-probe"; then
+        report PASS 'montagem somente para leitura' 'o processo interno iniciou, emitiu marcador, e a escrita na montagem read-only falhou'
+      elif (( result_code != 0 )) && [[ "$result_output" != *'SELFTEST_RO_PROBE_STARTED'* ]]; then
+        report_command_failure 'montagem somente para leitura' 'o processo interno não comprovou inicialização; falha de bootstrap não conta como prova de read-only'
+      else
+        report_assertion_failure 'montagem somente para leitura' 'o processo iniciou, mas não comprovou a recusa da escrita na fixture'
+      fi
 
       capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc="$executor_nproc" -- /usr/bin/bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin -- /usr/bin/cat /proc/self/limits
       if (( result_code == 0 )) && grep -Eq '^Max address space[[:space:]]+2147483648[[:space:]]+2147483648' <<<"$result_output" && grep -Eq '^Max cpu time[[:space:]]+120[[:space:]]+120' <<<"$result_output" && grep -Eq "^Max processes[[:space:]]+${executor_nproc}[[:space:]]+${executor_nproc}" <<<"$result_output"; then
         report PASS 'limites de processos e recursos' "RLIMIT_AS=2 GiB, RLIMIT_CPU=120 s e RLIMIT_NPROC=$executor_nproc observados no processo confinado"
-      elif (( result_code != 0 )); then report FAIL 'limites de processos e recursos' "$(namespace_failure_cause "$result_error")"; else report FAIL 'limites de processos e recursos' 'os limites observados no processo não correspondem à configuração do executor'; fi
+      elif (( result_code != 0 )); then report_command_failure 'limites de processos e recursos' 'o processo confinado não informou os limites esperados'; else report_assertion_failure 'limites de processos e recursos' 'os limites observados não correspondem à configuração do executor'; fi
 
       capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc="$executor_nproc" -- /usr/bin/bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin -- /usr/bin/readlink /proc/self/ns/net
       full_network_namespace_id=$result_output
       full_network_probe_code=$result_code
+      full_network_probe_error=$result_error
       capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc="$executor_nproc" -- /usr/bin/bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin -- /usr/bin/cat /proc/net/dev
-      if (( full_network_probe_code == 0 && result_code == 0 )) && [[ -n "$host_netns" && "$full_network_namespace_id" != "$host_netns" && -n "$network_namespace_id" ]] && ! awk -F: 'NR > 2 && $1 !~ /^[[:space:]]*lo[[:space:]]*$/ { found=1 } END { exit found }' <<<"$result_output"; then
+      if (( full_network_probe_code != 0 )); then
+        result_code=$full_network_probe_code
+        result_error=$full_network_probe_error
+        report_command_failure 'isolamento de rede efetivo' 'a leitura do network namespace interno falhou'
+      elif (( result_code != 0 )); then
+        report_command_failure 'isolamento de rede efetivo' 'a leitura das interfaces internas falhou'
+      elif [[ -n "$host_netns" && "$full_network_namespace_id" != "$host_netns" && -n "$network_namespace_id" ]] && ! covil_self_test_has_external_interface "$result_output"; then
         report PASS 'isolamento de rede efetivo' 'network namespace distinto e sem interfaces externas; nenhuma conexão de rede foi tentada'
-      elif (( result_code != 0 )); then report FAIL 'isolamento de rede efetivo' "$(namespace_failure_cause "$result_error")"; else report FAIL 'isolamento de rede efetivo' 'namespace de rede isolado não foi comprovado'; fi
+      else report_assertion_failure 'isolamento de rede efetivo' 'namespace distinto ou ausência de interfaces externas não foi comprovada'; fi
     else
       report SKIP 'opções do executor HOM-003' 'requer /usr/bin/bwrap, /usr/bin/prlimit e fixture temporária'
       report SKIP 'montagem somente para leitura' 'requer montagem Bubblewrap completa'
