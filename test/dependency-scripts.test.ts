@@ -55,3 +55,14 @@ test('new tool install plans never invoke an installer and reject unsupported ap
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('Linux environment self-test emits per-check results and exits with its summary', () => {
+  const result = spawnSync('/bin/bash', ['scripts/self-test-environment.sh'], { encoding: 'utf8', timeout: 45_000, maxBuffer: 1024 * 1024 });
+  assert.ok([0, 1, 2].includes(result.status ?? -1), `${result.stdout}\n${result.stderr}`);
+  const output = result.stdout + result.stderr;
+  for (const label of ['distribuição', 'kernel e arquitetura', 'identidade e privilégios', 'perfil AppArmor', 'user namespace isolado', 'network namespace isolado', 'mount namespace isolado', 'execução mínima Bubblewrap', 'opções do executor HOM-003', 'montagem somente para leitura', 'isolamento de rede efetivo', 'limites de processos e recursos', 'limpeza de recursos temporários']) {
+    assert.match(output, new RegExp(`\\[(PASS|FAIL|SKIP)\\] ${label}`));
+  }
+  assert.match(output, /Resumo: \d+ FAIL, \d+ SKIP/);
+  assert.doesNotMatch(output, /sudo\s/);
+});

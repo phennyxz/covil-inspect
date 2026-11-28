@@ -30,6 +30,22 @@ O repositório contém a integração opt-in `test/operational-round.test.ts`. D
 
 Bubblewrap deve conseguir criar namespaces de usuário e rede. Em Xubuntu, inspecione `sysctl kernel.apparmor_restrict_unprivileged_userns`, `/proc/self/attr/current`, o estado do serviço AppArmor e eventos de auditoria do kernel. Ubuntu 24.04 pode restringir namespaces não privilegiados por AppArmor mesmo quando `kernel.unprivileged_userns_clone=1`. Se o ensaio do script falhar, não desative AppArmor nem relaxe globalmente sysctls: peça ao administrador para revisar a política local do Bubblewrap, testar uma exceção mínima e controlada para o perfil de usuário não privilegiado e repetir o diagnóstico e os testes de isolamento. Sem namespace funcional, os adaptadores externos devem permanecer `failed` e a HOM-003 não está operacionalmente homologada.
 
+### Autodiagnóstico do ambiente Linux
+
+No terminal normal do Xubuntu, na raiz do checkout, execute:
+
+```sh
+bash scripts/self-test-environment.sh
+```
+
+O script não depende de Node, dos scanners nem das bases/regras. Deve ser executado como usuário comum. Não chama `sudo`, não instala pacotes, não altera sysctls ou perfis, não abre conexões, não executa arquivos VLG e limpa a fixture/diretório temporário ao terminar. Testa namespaces e opções locais do Bubblewrap, incluindo os mounts e limites essenciais do executor HOM-003. Resultados individuais usam `PASS`, `FAIL` ou `SKIP`; justificativas e causa provável são impressas sem exibir conteúdo bruto de auditoria. Código de saída `0`: nenhum teste falhou nem foi skipped; `1`: pelo menos um FAIL; `2`: sem FAIL, mas diagnóstico incompleto por SKIP. Um resultado `FAIL` em ensaios dependentes de namespace bloqueado não prova defeito do mount read-only ou dos limites; indica que o sandbox não chegou à execução do comando interno. O relatório não tenta resolver a política do host.
+
+Registro comparativo executado no ambiente atual do Codex em 2026-11-27 (não é o terminal normal do operador): Ubuntu 24.04, kernel `6.8.0-149-generic`, x86_64; UID/GID 1000, grupos numéricos 1000 e 65534; sem TTY interativo nesta execução; Bubblewrap 0.9.0 em `/usr/bin/bwrap`, prlimit 2.39.3 em `/usr/bin/prlimit`. Limites herdados do usuário não indicaram restrição: NPROC máximo 36.436, CPU e memória virtual ilimitadas. Parâmetros observados: `unprivileged_userns_clone=1`, `max_user_namespaces=2147483647`, `apparmor_restrict_unprivileged_userns=1` e `apparmor_restrict_unprivileged_unconfined=0`. Perfil aplicado: `bwrap//&unpriv_bwrap (enforce)`. O script não encontrou marcador adicional de container/Codex em cgroup e deixou essa identificação como `SKIP`; o contexto de execução Codex é conhecido externamente, mas não foi inferido pelo script.
+
+Nesse registro, a criação dos user/network/mount namespaces, execução mínima, execução com opções HOM-003, mount somente para leitura, aplicação dos limites e verificação de isolamento de rede retornaram `FAIL` porque Bubblewrap não conseguiu criar o namespace pai. A causa mais provável é AppArmor: flag de restrição ativa e processo sob o perfil filho confinado do Bubblewrap. A consulta ao journal do kernel estava acessível, mas não encontrou negações relevantes nos 15 minutos anteriores; portanto, a causa é provável, não confirmada por evento recente. Os testes internos de mount, rede e `prlimit` não foram alcançados. A limpeza temporária passou. Resumo: 8 FAIL, 1 SKIP; o script saiu com código 1. Execute o mesmo comando no terminal normal do operador e compartilhe a saída completa para comparar os ambientes.
+
+O perfil AppArmor é uma evidência de confinamento, mas não basta sozinho para afirmar que o kernel ou o sandbox externo são a causa de qualquer falha. Quando não houver evento ou configuração suficiente, o script declara diagnóstico inconclusivo em vez de atribuir a causa por suposição.
+
 | Componente | Versão fixada | Licença do executável/biblioteca | Dados, atualização e observação |
 |---|---:|---|---|
 | ClamAV | 1.5.4 no adaptador atual | GPL-2.0 e componentes com outros termos | Requer `/var/lib/clamav` e certificados em `/etc/clamav/certs`. Atualização da base é operação administrativa separada; base não verificada aqui quanto à licença/frescor. |
@@ -38,7 +54,7 @@ Bubblewrap deve conseguir criar namespaces de usuário e rede. Em Xubuntu, inspe
 | Gitleaks | 8.30.1 | MIT | Regras compiladas no binário; saída de segredos é descartada/sanitizada. Sem base remota. |
 | Retire.js | 6.1.2 | Apache-2.0 | Dependência travada em `package-lock.json`; exige `jsrepository.json` local. A licença/frescor do repositório é separada e deve ser verificada. |
 | Semgrep CE | 1.187.0 | LGPL-2.1 | Regras em YAML local, com telemetria desligada. Licença do arquivo de regras deve ser verificada independentemente. |
-| Isolamento | bubblewrap + prlimit | Ferramentas do sistema | Requer Linux com namespaces permitidos pelo kernel/política local; `/usr/bin/bwrap` e `/usr/bin/prlimit`. O diagnóstico faz somente ensaio mínimo de namespace; não equivale ao teste completo dos adaptadores. |
+| Isolamento | bubblewrap + prlimit | Ferramentas do sistema | Requer Linux com namespaces permitidos pelo kernel/política local; `/usr/bin/bwrap` e `/usr/bin/prlimit`. `self-test-environment.sh` verifica os namespaces, mounts, rede e limites do perfil do executor sem instalar/configurar o host. |
 
 Versões são estáticas para reprodução. Atualizações de ferramentas, engines, bases ou regras requerem alteração versionada e testes de compatibilidade; não usar referência `latest`. As fontes de instalação e atualizações devem ser oficiais, com assinatura/checksum verificável quando disponível. O plano APT não altera configuração de repositório.
 
