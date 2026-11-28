@@ -3,6 +3,7 @@ import { isAbsolute, join } from 'node:path';
 import type { InspectionBudget } from './budget.js';
 import { nodeRuntime } from './node-runtime.js';
 import { isNamespaceSetupFailure } from './sandbox-failure.js';
+import { processResourceLimits } from './resource-limits.js';
 
 export type ScanRequest =
   | { kind: 'clamav'; inputDirectory: string }
@@ -21,8 +22,10 @@ export async function runScan(request: ScanRequest, signal?: AbortSignal, budget
   const activeSignal = budget ? AbortSignal.any([...(signal ? [signal] : []), budget.deadlineSignal]) : signal;
   try { budget?.claimProcess(activeSignal); } catch { return { code: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), failure: 'aggregate_budget' }; }
   if (activeSignal?.aborted) return { code: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), failure: 'cancelled' };
-  const addressSpace = request.kind === 'retirejs' ? 8589934592 : request.kind === 'osv-scanner' || request.kind === 'semgrep' ? 4294967296 : 2147483648;
-  const args = [`--as=${addressSpace}`, '--cpu=120', '--nproc=256', '--', '/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
+  const resourceResult = processResourceLimits(request.kind, 'scan');
+  if (!resourceResult.valid) return { code: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), failure: 'invalid_resource_config' };
+  const limits = resourceResult.limits;
+  const args = [`--as=${limits.addressSpaceBytes}`, `--cpu=${limits.cpuSeconds}`, `--nproc=${limits.nproc}`, '--', '/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
     '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--ro-bind', request.inputDirectory, '/input'];
   if (request.kind === 'clamav') args.push('--ro-bind', '/var/lib/clamav', '/db', '--dir', '/etc', '--dir', '/etc/clamav', '--ro-bind', '/etc/clamav/certs', '/etc/clamav/certs');
   if (request.kind === 'yara' || request.kind === 'semgrep') args.push('--ro-bind', request.rulesDirectory, '/rules');

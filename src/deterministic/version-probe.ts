@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { InspectionBudget } from './budget.js';
 import { nodeRuntime } from './node-runtime.js';
 import { isNamespaceSetupFailure } from './sandbox-failure.js';
+import { processResourceLimits } from './resource-limits.js';
 import type { InspectorId } from './contracts.js';
 
 type ExternalInspector = Exclude<InspectorId, 'covil-ast' | 'text'>;
@@ -11,16 +12,18 @@ const executables: Readonly<Record<ExternalInspector, string>> = Object.freeze({
   gitleaks: '/usr/bin/gitleaks', retirejs: '/usr/bin/retire', semgrep: '/usr/bin/semgrep',
 });
 
-export type ProbeResult = { status: 'completed'; output: Buffer } | { status: 'failed'; reason: 'unavailable' | 'timeout' | 'cancelled' | 'output_limit' | 'execution_failed' | 'sandbox_unavailable' };
+export type ProbeResult = { status: 'completed'; output: Buffer } | { status: 'failed'; reason: 'unavailable' | 'timeout' | 'cancelled' | 'output_limit' | 'execution_failed' | 'sandbox_unavailable' | 'invalid_resource_config' };
 
 /** Only fixed --version probes are supported; this is not a scanner executor. */
 export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, budget?: InspectionBudget): Promise<ProbeResult> {
   if (process.platform !== 'linux' || !Object.hasOwn(executables, id)) return { status: 'failed', reason: 'unavailable' };
+  const resourceResult = processResourceLimits(id, 'probe');
+  if (!resourceResult.valid) return { status: 'failed', reason: 'invalid_resource_config' };
+  const limits = resourceResult.limits;
   const activeSignal = budget ? AbortSignal.any([...(signal ? [signal] : []), budget.deadlineSignal]) : signal;
   try { budget?.claimProcess(activeSignal); } catch { return { status: 'failed', reason: 'cancelled' }; }
   if (activeSignal?.aborted) return { status: 'failed', reason: 'cancelled' };
-  const addressSpace = id === 'retirejs' ? 8589934592 : id === 'osv-scanner' || id === 'semgrep' ? 4294967296 : 536870912;
-  const args = [`--as=${addressSpace}`, '--cpu=10', '--nproc=256', '--', '/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
+  const args = [`--as=${limits.addressSpaceBytes}`, `--cpu=${limits.cpuSeconds}`, `--nproc=${limits.nproc}`, '--', '/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
     '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chdir', '/tmp',
     '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin'];
   if (id === 'retirejs') {

@@ -4,6 +4,31 @@ import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { EXECUTOR_NPROC_DEFAULT, EXECUTOR_NPROC_MAX, EXECUTOR_NPROC_MIN, processResourceLimits } from '../src/deterministic/resource-limits.js';
+
+test('executor and version probes share validated operator resource limits', () => {
+  const defaults = processResourceLimits('clamav', 'scan', {});
+  const probe = processResourceLimits('clamav', 'probe', {});
+  assert.equal(defaults.valid, true);
+  assert.equal(probe.valid, true);
+  if (!defaults.valid || !probe.valid) return;
+  assert.equal(defaults.limits.nproc, 2048);
+  assert.equal(defaults.limits.addressSpaceBytes, probe.limits.addressSpaceBytes);
+  assert.equal(defaults.limits.nproc, probe.limits.nproc);
+  assert.equal(defaults.limits.cpuSeconds, 120);
+  assert.equal(probe.limits.cpuSeconds, 10);
+
+  const configured = processResourceLimits('retirejs', 'scan', { COVIL_EXECUTOR_NPROC: '512' });
+  assert.equal(configured.valid, true);
+  if (configured.valid) assert.equal(configured.limits.nproc, 512);
+  const configuredMax = processResourceLimits('retirejs', 'probe', { COVIL_EXECUTOR_NPROC: String(EXECUTOR_NPROC_MAX) });
+  assert.equal(configuredMax.valid, true);
+  if (configuredMax.valid) assert.equal(configuredMax.limits.nproc, EXECUTOR_NPROC_MAX);
+  for (const value of ['0', String(EXECUTOR_NPROC_MIN - 1), String(EXECUTOR_NPROC_MAX + 1), '512x', '1.5']) {
+    assert.equal(processResourceLimits('yara', 'probe', { COVIL_EXECUTOR_NPROC: value }).valid, false);
+  }
+  assert.equal(EXECUTOR_NPROC_DEFAULT, 2048);
+});
 
 test('installer default is only a plan and never invokes apt-get', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'inspect-scripts-'));
@@ -64,5 +89,12 @@ test('Linux environment self-test emits per-check results and exits with its sum
     assert.match(output, new RegExp(`\\[(PASS|FAIL|SKIP)\\] ${label}`));
   }
   assert.match(output, /Resumo: \d+ FAIL, \d+ SKIP/);
+  assert.match(output, /configuração RLIMIT_NPROC do executor/);
+  assert.match(output, /processos e threads atuais do UID/);
+  assert.match(output, /RLIMIT_NPROC é compartilhado pelo UID/);
   assert.doesNotMatch(output, /sudo\s/);
+
+  const invalid = spawnSync('/bin/bash', ['scripts/self-test-environment.sh'], { encoding: 'utf8', timeout: 45_000, maxBuffer: 1024 * 1024, env: { ...process.env, COVIL_EXECUTOR_NPROC: '256' } });
+  assert.ok([0, 1, 2].includes(invalid.status ?? -1));
+  assert.match(invalid.stdout + invalid.stderr, /COVIL_EXECUTOR_NPROC deve ser inteiro entre 512 e 8192/);
 });

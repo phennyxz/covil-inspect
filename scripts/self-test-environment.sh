@@ -5,6 +5,8 @@ umask 077
 
 failures=0
 skips=0
+resource_exhaustion_detected=0
+permission_failure_detected=0
 work_dir=
 result_code=0
 result_output=
@@ -39,7 +41,19 @@ apparmor_denials_accessible() {
 
 namespace_failure_cause() {
   local error_text=${1,,}
-  if (( apparmor_denial_count > 0 )); then
+  if [[ "$error_text" == *'resource temporarily unavailable'* || "$error_text" == *'too many processes'* || "$error_text" == *'cannot allocate memory'* ]]; then
+    resource_exhaustion_detected=1
+    printf 'esgotamento de recursos: %s tarefas/threads atuais no UID; RLIMIT_NPROC=%s é compartilhado por processos do UID' "${uid_task_count:-desconhecido}" "${executor_nproc:-desconhecido}"
+  elif [[ "$error_text" == *'permission denied'* || "$error_text" == *'operation not permitted'* || "$error_text" == *'no permissions'* ]] && (( apparmor_denial_count > 0 )); then
+    permission_failure_detected=1
+    printf '%s' 'negação AppArmor confirmada por evento relevante recente do kernel'
+  elif [[ "$error_text" == *'permission denied'* || "$error_text" == *'operation not permitted'* || "$error_text" == *'no permissions'* ]] && [[ ${apparmor_userns_value:-} == 1 && "$apparmor_profile" == *bwrap* ]]; then
+    permission_failure_detected=1
+    printf '%s' 'negação de permissões provavelmente associada ao AppArmor; evento não confirmado'
+  elif [[ "$error_text" == *'permission denied'* || "$error_text" == *'operation not permitted'* || "$error_text" == *'no permissions'* ]]; then
+    permission_failure_detected=1
+    printf '%s' 'negação de permissões; causa inconclusiva entre kernel, AppArmor e sandbox externo'
+  elif (( apparmor_denial_count > 0 )); then
     printf '%s' 'restrição do AppArmor: há negação relevante recente no log do kernel'
   elif [[ ${apparmor_userns_value:-} == 1 && "$apparmor_profile" == *bwrap* ]]; then
     printf '%s' 'restrição provável do AppArmor: política de user namespaces ativa e processo no perfil confinado do Bubblewrap; auditoria não confirmou o evento'
@@ -137,12 +151,33 @@ fi
 user_process_limit=$(ulimit -Hu 2>/dev/null || ulimit -u 2>/dev/null || printf 'desconhecido')
 user_cpu_limit=$(ulimit -Ht 2>/dev/null || ulimit -t 2>/dev/null || printf 'desconhecido')
 user_memory_limit_kib=$(ulimit -Hv 2>/dev/null || ulimit -v 2>/dev/null || printf 'desconhecido')
-if [[ "$user_process_limit" =~ ^[0-9]+$ ]] && (( user_process_limit < 256 )); then
-  report FAIL 'limite de processos do usuário' "RLIMIT_NPROC máximo=$user_process_limit, abaixo dos 256 usados pelo executor"
-elif [[ "$user_process_limit" == unlimited || "$user_process_limit" =~ ^[0-9]+$ ]]; then
-  report PASS 'limite de processos do usuário' "limite máximo=$user_process_limit processos"
+executor_nproc=${COVIL_EXECUTOR_NPROC:-2048}
+if [[ ! "$executor_nproc" =~ ^[0-9]{1,4}$ ]] || (( 10#$executor_nproc < 512 || 10#$executor_nproc > 8192 )); then
+  report FAIL 'configuração RLIMIT_NPROC do executor' 'COVIL_EXECUTOR_NPROC deve ser inteiro entre 512 e 8192'
+  executor_nproc=2048
+elif [[ "$user_process_limit" =~ ^[0-9]+$ ]] && (( 10#$executor_nproc > user_process_limit )); then
+  report FAIL 'configuração RLIMIT_NPROC do executor' "valor=$executor_nproc excede o limite hard herdado=$user_process_limit"
 else
-  report SKIP 'limite de processos do usuário' 'limite máximo não pôde ser lido'
+  report PASS 'configuração RLIMIT_NPROC do executor' "valor=$executor_nproc (padrão 2048; intervalo permitido 512–8192)"
+fi
+uid_task_count=desconhecido
+if command -v ps >/dev/null 2>&1; then
+  uid_task_count=$(ps -eLo ruid= 2>/dev/null | awk -v uid="$uid" '$1 == uid { n++ } END { print n + 0 }')
+fi
+if [[ "$uid_task_count" =~ ^[0-9]+$ ]]; then
+  if (( uid_task_count >= 10#$executor_nproc )); then
+    resource_exhaustion_detected=1
+    report FAIL 'processos e threads atuais do UID' "$uid_task_count tarefas/threads; atinge ou excede RLIMIT_NPROC=$executor_nproc"
+  else
+    report PASS 'processos e threads atuais do UID' "$uid_task_count tarefas/threads; RLIMIT_NPROC é compartilhado pelo UID, não reservado ao scanner"
+  fi
+else
+  report SKIP 'processos e threads atuais do UID' 'ps não permitiu contar tarefas por UID real'
+fi
+if [[ "$user_process_limit" == unlimited || "$user_process_limit" =~ ^[0-9]+$ ]]; then
+  report PASS 'limite hard de processos do usuário' "RLIMIT_NPROC herdado=$user_process_limit; tarefas existentes também consomem esse limite"
+else
+  report SKIP 'limite hard de processos do usuário' 'limite máximo não pôde ser lido'
 fi
 if [[ "$user_cpu_limit" =~ ^[0-9]+$ ]] && (( user_cpu_limit < 120 )); then
   report FAIL 'limite de CPU do usuário' "RLIMIT_CPU máximo=$user_cpu_limit s, abaixo dos 120 s do executor"
@@ -251,23 +286,23 @@ else
 
     if [[ "$bwrap_path" == /usr/bin/bwrap && "$prlimit_path" == /usr/bin/prlimit && -d "$work_dir/fixture" ]]; then
       executor_args=(--unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin --setenv OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY /db --setenv SEMGREP_SEND_METRICS off -- /usr/bin/true)
-      capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc=256 -- /usr/bin/bwrap "${executor_args[@]}"
+      capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc="$executor_nproc" -- /usr/bin/bwrap "${executor_args[@]}"
       if (( result_code == 0 )); then report PASS 'opções do executor HOM-003' 'Bubblewrap iniciou com as mesmas opções e montagens essenciais do executor'; else report FAIL 'opções do executor HOM-003' "$(namespace_failure_cause "$result_error")"; fi
 
-      capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc=256 -- /usr/bin/bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin -- /usr/bin/touch /input/write-probe
+      capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc="$executor_nproc" -- /usr/bin/bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin -- /usr/bin/touch /input/write-probe
       if (( result_code != 0 )) && [[ ! -e "$work_dir/fixture/write-probe" ]] && [[ "${result_error,,}" == *'read-only file system'* || "${result_error,,}" == *'permission denied'* ]]; then
         report PASS 'montagem somente para leitura' 'fixture não pôde ser alterada dentro do sandbox'
       elif (( result_code == 0 )) || [[ -e "$work_dir/fixture/write-probe" ]]; then report FAIL 'montagem somente para leitura' 'o sandbox permitiu gravar na fixture'; else report FAIL 'montagem somente para leitura' "$(namespace_failure_cause "$result_error")"; fi
 
-      capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc=256 -- /usr/bin/bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin -- /usr/bin/cat /proc/self/limits
-      if (( result_code == 0 )) && grep -Eq '^Max address space[[:space:]]+2147483648[[:space:]]+2147483648' <<<"$result_output" && grep -Eq '^Max cpu time[[:space:]]+120[[:space:]]+120' <<<"$result_output" && grep -Eq '^Max processes[[:space:]]+256[[:space:]]+256' <<<"$result_output"; then
-        report PASS 'limites de processos e recursos' 'RLIMIT_AS=2 GiB, RLIMIT_CPU=120 s e RLIMIT_NPROC=256 foram observados no processo confinado'
+      capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc="$executor_nproc" -- /usr/bin/bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin -- /usr/bin/cat /proc/self/limits
+      if (( result_code == 0 )) && grep -Eq '^Max address space[[:space:]]+2147483648[[:space:]]+2147483648' <<<"$result_output" && grep -Eq '^Max cpu time[[:space:]]+120[[:space:]]+120' <<<"$result_output" && grep -Eq "^Max processes[[:space:]]+${executor_nproc}[[:space:]]+${executor_nproc}" <<<"$result_output"; then
+        report PASS 'limites de processos e recursos' "RLIMIT_AS=2 GiB, RLIMIT_CPU=120 s e RLIMIT_NPROC=$executor_nproc observados no processo confinado"
       elif (( result_code != 0 )); then report FAIL 'limites de processos e recursos' "$(namespace_failure_cause "$result_error")"; else report FAIL 'limites de processos e recursos' 'os limites observados no processo não correspondem à configuração do executor'; fi
 
-      capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc=256 -- /usr/bin/bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin -- /usr/bin/readlink /proc/self/ns/net
+      capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc="$executor_nproc" -- /usr/bin/bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin -- /usr/bin/readlink /proc/self/ns/net
       full_network_namespace_id=$result_output
       full_network_probe_code=$result_code
-      capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc=256 -- /usr/bin/bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin -- /usr/bin/cat /proc/net/dev
+      capture timeout 8s /usr/bin/prlimit --as=2147483648 --cpu=120 --nproc="$executor_nproc" -- /usr/bin/bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind "$work_dir/fixture" /input --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp --setenv HOME /tmp --setenv PATH /usr/bin -- /usr/bin/cat /proc/net/dev
       if (( full_network_probe_code == 0 && result_code == 0 )) && [[ -n "$host_netns" && "$full_network_namespace_id" != "$host_netns" && -n "$network_namespace_id" ]] && ! awk -F: 'NR > 2 && $1 !~ /^[[:space:]]*lo[[:space:]]*$/ { found=1 } END { exit found }' <<<"$result_output"; then
         report PASS 'isolamento de rede efetivo' 'network namespace distinto e sem interfaces externas; nenhuma conexão de rede foi tentada'
       elif (( result_code != 0 )); then report FAIL 'isolamento de rede efetivo' "$(namespace_failure_cause "$result_error")"; else report FAIL 'isolamento de rede efetivo' 'namespace de rede isolado não foi comprovado'; fi
@@ -297,9 +332,11 @@ else
   report SKIP 'eventos AppArmor recentes' 'journal do kernel indisponível para este usuário; nenhuma leitura privilegiada foi tentada'
 fi
 
-if (( apparmor_denial_count > 0 )); then
+if (( resource_exhaustion_detected == 1 )); then
+  report PASS 'causa provável do bloqueio' "esgotamento de recursos identificado; ${uid_task_count:-desconhecido} tarefas/threads observadas no UID e RLIMIT_NPROC=$executor_nproc"
+elif (( apparmor_denial_count > 0 && permission_failure_detected == 1 )); then
   report PASS 'causa provável do bloqueio' 'restrição do AppArmor confirmada por evento relevante do kernel'
-elif (( failures > 0 )) && [[ ${apparmor_userns_value:-} == 1 && "$apparmor_profile" == *bwrap* ]]; then
+elif (( permission_failure_detected == 1 )) && [[ ${apparmor_userns_value:-} == 1 && "$apparmor_profile" == *bwrap* ]]; then
   report PASS 'causa provável do bloqueio' 'AppArmor é a causa provável pelo sysctl ativo e perfil Bubblewrap confinado; não houve evento de auditoria acessível para confirmação'
 elif [[ ${userns_clone_value:-} == 0 || ${max_userns_value:-} == 0 ]]; then
   report PASS 'causa provável do bloqueio' 'restrição de namespaces configurada no kernel'
