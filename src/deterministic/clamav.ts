@@ -15,11 +15,11 @@ const EXPECTED_VERSION = 'ClamAV 1.5.4';
 const CONFIG_HASH = createHash('sha256').update('clamav-1.5.4:recursive:all-files:offline:bwrap:v1').digest('hex');
 const UNAVAILABLE_HASH = createHash('sha256').update('clamav-database-unavailable').digest('hex');
 
-async function databaseHash(signal?: AbortSignal, budget?: InspectionBudget): Promise<string> {
+async function databaseHash(databaseDirectory: string, certificateDirectory: string, signal?: AbortSignal, budget?: InspectionBudget): Promise<string> {
   const digest = createHash('sha256');
   const started = performance.now();
   let total = 0;
-  for (const dir of [DATABASE, CERTIFICATES]) {
+  for (const dir of [databaseDirectory, certificateDirectory]) {
     const info = await lstat(dir);
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('invalid database directory');
     // Hash every entry: ClamAV also consumes allowlists and other database formats.
@@ -56,8 +56,10 @@ export function parseClamOutput(stdout: Buffer, code: number, paths: ReadonlySet
 }
 
 /** Operates only on a validated private materialization. Native output remains private. */
-export async function inspectClamAv(directory: string, paths: ReadonlySet<string>, inputSha256: string, store: EvidenceStore, signal?: AbortSignal, budget?: InspectionBudget): Promise<InspectorResult> {
+export async function inspectClamAv(directory: string, paths: ReadonlySet<string>, inputSha256: string, store: EvidenceStore, signal?: AbortSignal, budget?: InspectionBudget, dataDirectories: { databaseDirectory?: string; certificateDirectory?: string } = {}): Promise<InspectorResult> {
   const start = performance.now(), observedAt = new Date().toISOString();
+  const databaseDirectory = dataDirectories.databaseDirectory ?? DATABASE;
+  const certificateDirectory = dataDirectories.certificateDirectory ?? CERTIFICATES;
   let version = 'unavailable', rulesSha256 = UNAVAILABLE_HASH;
   const result = (status: 'partial' | 'failed', limitations: string[], findings: NormalizedFinding[] = [], evidence: InspectorResult['evidence'] = [], examined = 0): InspectorResult => ({ inspector: 'clamav', version, status, inputSha256, configurationSha256: CONFIG_HASH, rulesSha256, observedAt, durationMs: performance.now() - start, findings, coverage: { examined, skipped: Math.max(0, paths.size - examined), basis: 'tool-reported' }, limitations, evidence });
   if ([...paths].some(path => /[\r\n]/.test(path))) return result('failed', ['unsupported_ambiguous_paths']);
@@ -67,11 +69,11 @@ export async function inspectClamAv(directory: string, paths: ReadonlySet<string
     const observedVersion = probe.output.toString('utf8').trim();
     version = /^ClamAV [0-9]+\.[0-9]+\.[0-9]+$/.test(observedVersion) ? observedVersion : 'unavailable';
     if (version !== EXPECTED_VERSION) return result('failed', ['unsupported_clamav_version']);
-    rulesSha256 = await databaseHash(signal, budget);
-    const output = await runScan({ kind: 'clamav', inputDirectory: directory }, signal, budget);
+    rulesSha256 = await databaseHash(databaseDirectory, certificateDirectory, signal, budget);
+    const output = await runScan({ kind: 'clamav', inputDirectory: directory, databaseDirectory, certificateDirectory }, signal, budget);
     const evidence = [store.put(output.stdout, 'text/plain'), store.put(output.stderr, 'text/plain')];
     if (output.failure || (output.code !== 0 && output.code !== 1)) return result('failed', [output.failure ?? 'scan_failed'], [], evidence);
-    if (await databaseHash(signal, budget) !== rulesSha256) return result('failed', ['database_changed'], [], evidence);
+    if (await databaseHash(databaseDirectory, certificateDirectory, signal, budget) !== rulesSha256) return result('failed', ['database_changed'], [], evidence);
     let parsed: ReturnType<typeof parseClamOutput>;
     try { parsed = parseClamOutput(output.stdout, output.code, paths); }
     catch { return result('failed', ['invalid_clamav_output'], [], evidence); }

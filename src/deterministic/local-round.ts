@@ -46,7 +46,7 @@ export async function analyzeReadyObject(result: IngestionResult, quarantineDire
   const externalTools = options.externalTools ?? {};
   const external = await withMaterializedFiles(files, async directory => {
     const paths = new Set(files.keys());
-    const clamav = await inspectClamAv(directory, paths, result.receipt.sha256, evidenceStore, activeSignal, budget);
+    const clamav = await inspectClamAv(directory, paths, result.receipt.sha256, evidenceStore, activeSignal, budget, externalTools.clamav);
     const yara = await inspectYara(directory, paths, result.receipt.sha256, evidenceStore, options.yaraRules, activeSignal, budget);
     const osv = await inspectOsvScanner(directory, paths, result.receipt.sha256, evidenceStore, externalTools, activeSignal, budget);
     const gitleaks = await inspectGitleaks(directory, paths, result.receipt.sha256, evidenceStore, externalTools, activeSignal, budget);

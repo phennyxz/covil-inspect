@@ -10,7 +10,7 @@ import { analyzeReadyObject } from '../src/deterministic/local-round.js';
 const realScan = process.env.COVIL_RUN_REAL_SCANS === '1';
 
 test('opt-in real-tool HOM-002 to HOM-003 fixture round', { skip: !realScan }, async () => {
-  const required = ['COVIL_YARA_RULES', 'COVIL_YARA_RULES_LICENSE', 'COVIL_OSV_DB', 'COVIL_RETIRE_DB', 'COVIL_SEMGREP_RULES', 'COVIL_SEMGREP_RULES_LICENSE'];
+  const required = ['COVIL_CLAMAV_DB', 'COVIL_CLAMAV_CERTS', 'COVIL_YARA_RULES', 'COVIL_YARA_RULES_LICENSE', 'COVIL_OSV_DB', 'COVIL_RETIRE_DB', 'COVIL_SEMGREP_RULES', 'COVIL_SEMGREP_RULES_LICENSE'];
   for (const name of required) assert.ok(process.env[name], `${name} is required when COVIL_RUN_REAL_SCANS=1`);
   const directory = await mkdtemp(join(tmpdir(), 'covil-real-round-'));
   const bytes = await readFile('test/fixtures/game-spec-signed.vlg');
@@ -22,6 +22,7 @@ test('opt-in real-tool HOM-002 to HOM-003 fixture round', { skip: !realScan }, a
     const round = await analyzeReadyObject(ingestion, directory, undefined, {
       yaraRules: { path: process.env.COVIL_YARA_RULES!, license: process.env.COVIL_YARA_RULES_LICENSE! },
       externalTools: {
+        clamav: { databaseDirectory: process.env.COVIL_CLAMAV_DB!, certificateDirectory: process.env.COVIL_CLAMAV_CERTS! },
         osv: { databaseDirectory: process.env.COVIL_OSV_DB! },
         gitleaks: true,
         retirejs: { databaseDirectory: process.env.COVIL_RETIRE_DB! },

@@ -11,6 +11,7 @@ import type { InspectionBudget } from './budget.js';
 import { probeVersion } from './version-probe.js';
 
 export interface ExternalToolConfig {
+  clamav?: { databaseDirectory: string; certificateDirectory: string };
   osv?: { databaseDirectory: string };
   gitleaks?: true;
   retirejs?: { databaseDirectory: string };

@@ -6,7 +6,7 @@ import { isNamespaceSetupFailure } from './sandbox-failure.js';
 import { processResourceLimits } from './resource-limits.js';
 
 export type ScanRequest =
-  | { kind: 'clamav'; inputDirectory: string }
+  | { kind: 'clamav'; inputDirectory: string; databaseDirectory: string; certificateDirectory: string }
   | { kind: 'yara'; inputDirectory: string; rulesDirectory: string }
   | { kind: 'osv-scanner'; inputDirectory: string; databaseDirectory: string }
   | { kind: 'gitleaks'; inputDirectory: string }
@@ -27,7 +27,7 @@ export async function runScan(request: ScanRequest, signal?: AbortSignal, budget
   const limits = resourceResult.limits;
   const args = [`--as=${limits.addressSpaceBytes}`, `--cpu=${limits.cpuSeconds}`, `--nproc=${limits.nproc}`, '--', '/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
     '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--ro-bind', request.inputDirectory, '/input'];
-  if (request.kind === 'clamav') args.push('--ro-bind', '/var/lib/clamav', '/db', '--dir', '/etc', '--dir', '/etc/clamav', '--ro-bind', '/etc/clamav/certs', '/etc/clamav/certs');
+  if (request.kind === 'clamav') args.push('--ro-bind', request.databaseDirectory, '/db', '--dir', '/etc', '--dir', '/etc/clamav', '--ro-bind', request.certificateDirectory, '/etc/clamav/certs');
   if (request.kind === 'yara' || request.kind === 'semgrep') args.push('--ro-bind', request.rulesDirectory, '/rules');
   if (request.kind === 'osv-scanner') args.push('--ro-bind', request.databaseDirectory, '/db');
   if (request.kind === 'retirejs') args.push('--dir', '/db', '--ro-bind', request.databaseDirectory, '/db/jsrepository.json');
@@ -39,7 +39,7 @@ export async function runScan(request: ScanRequest, signal?: AbortSignal, budget
     if (runtime.mountSource && runtime.mountTarget) args.push('--dir', '/opt/covil-node-runtime', '--dir', '/opt/covil-node-runtime/bin', '--ro-bind', runtime.mountSource, runtime.mountTarget);
   }
   args.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chdir', '/tmp', '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin', '--setenv', 'OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY', '/db', '--setenv', 'SEMGREP_SEND_METRICS', 'off', '--');
-  if (request.kind === 'clamav') args.push('/usr/bin/clamscan', '--database=/db', '--recursive', '--no-summary', '/input');
+  if (request.kind === 'clamav') args.push('/usr/bin/clamscan', '--database=/db', '--cvdcertsdir=/etc/clamav/certs', '--recursive', '--no-summary', '/input');
   else if (request.kind === 'yara') args.push('/usr/bin/yara', '--recursive', '--no-follow-symlinks', '--disable-console-logs', '/rules/rules.yar', '/input');
   else if (request.kind === 'osv-scanner') args.push('/usr/bin/osv-scanner', 'scan', 'source', '--offline', '--format=json', '/input');
   else if (request.kind === 'gitleaks') args.push('/usr/bin/gitleaks', 'dir', '--redact=100', '--report-format=json', '--report-path=/dev/stdout', '--no-banner', '--no-color', '/input');

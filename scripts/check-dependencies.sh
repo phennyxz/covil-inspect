@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -u
 
+SCRIPT_PATH=${BASH_SOURCE[0]}
+SCRIPT_DIR=$(cd -- "${SCRIPT_PATH%/*}" && pwd -P)
+# shellcheck source=scripts/scanner-data-config.sh
+. "$SCRIPT_DIR/scanner-data-config.sh"
+if ! covil_load_scanner_data_config "$SCRIPT_DIR"; then exit 2; fi
+
 if [ "$#" -ne 0 ]; then printf '%s\n' 'Uso: bash scripts/check-dependencies.sh' >&2; exit 1; fi
 incomplete=0
 printf 'Sistema: %s; arquitetura: %s\n' "$(uname -s)" "$(uname -m)"
@@ -11,6 +17,16 @@ if [ -r /etc/os-release ]; then
   printf 'Distribuição: %s %s\n' "${ID:-unknown}" "${VERSION_ID:-unknown}"
 fi
 if ! command -v timeout >/dev/null 2>&1; then printf '%s\n' 'timeout: ausente; diagnóstico incompleto'; exit 2; fi
+
+check_data_record() {
+  local component=$1 data_path=$2 record="$COVIL_INSPECT_DATA_HOME/metadata/$1.json"
+  if [ -r "$record" ] && [ -d "$data_path" ] && python3 "$SCRIPT_DIR/scanner-data-utils.py" verify --root "$data_path" --record "$record" --component "$component" >/dev/null 2>&1; then
+    printf '%s: proveniência e tamanhos conferem; hashes completos serão conferidos antes da rodada operacional\n' "$component"
+  else
+    printf '%s: proveniência ausente ou inconsistente\n' "$component"
+    incomplete=1
+  fi
+}
 
 check_command() {
   local name=$1 binary=$2 version
@@ -31,12 +47,17 @@ fi
 check_command npm npm
 check_command ClamAV clamscan
 case "$CHECK_VERSION" in 'ClamAV 1.5.4'*) printf '%s\n' 'ClamAV: versão correspondente ao adaptador experimental; há patch mais recente a validar';; *) printf '%s\n' 'ClamAV: versão não suportada pelo adaptador atual'; incomplete=1;; esac
-if [ -r /var/lib/clamav/main.cvd ] && [ -r /var/lib/clamav/daily.cvd ] && [ -r /etc/clamav/certs/clamav.crt ]; then
-  printf 'ClamAV: bases e certificados encontrados; mtime daily: %s; atualidade/autenticidade e inspeção operacional não verificadas\n' "$(stat -c %y /var/lib/clamav/daily.cvd 2>/dev/null || printf indisponível)"
+clamav_db=${COVIL_CLAMAV_DB:-/var/lib/clamav}
+clamav_certs=${COVIL_CLAMAV_CERTS:-/etc/clamav/certs}
+if [ -r "$clamav_db/main.cvd" ] || [ -r "$clamav_db/main.cld" ]; then
+  if [ -r "$clamav_certs/clamav.crt" ]; then
+    printf 'ClamAV: bases e certificados encontrados; data de atualização e operação real não verificadas\n'
+    check_data_record clamav "${COVIL_INSPECT_DATA_HOME:-$clamav_db/../..}/clamav"
+  else printf '%s\n' 'ClamAV: certificados de verificação ausentes/inacessíveis'; incomplete=1; fi
 else printf '%s\n' 'ClamAV: bases ou certificados ausentes/inacessíveis'; incomplete=1; fi
 check_command YARA yara
 if [ "$CHECK_VERSION" = '4.5.0' ]; then printf '%s\n' 'YARA: versão correspondente ao adaptador experimental'; else printf '%s\n' 'YARA: versão não suportada pelo adaptador atual'; incomplete=1; fi
-if [ -n "${COVIL_YARA_RULES:-}" ] && [ -r "${COVIL_YARA_RULES}" ] && [ -f "${COVIL_YARA_RULES}" ]; then printf '%s\n' 'YARA: arquivo de regras legível; licença e operação não verificadas'; else printf '%s\n' 'YARA: regras não configuradas ou inacessíveis'; incomplete=1; fi
+if [ -n "${COVIL_YARA_RULES:-}" ] && [ -r "${COVIL_YARA_RULES}" ] && [ -f "${COVIL_YARA_RULES}" ]; then printf '%s\n' 'YARA: arquivo de regras legível; licença e operação não verificadas'; check_data_record yara "$(dirname "$COVIL_YARA_RULES")"; else printf '%s\n' 'YARA: regras não configuradas ou inacessíveis'; incomplete=1; fi
 check_command OSV-Scanner osv-scanner
 case "$CHECK_VERSION" in *2.7.1*) printf '%s\n' 'OSV-Scanner: versão compatível com o adaptador';; *) printf '%s\n' 'OSV-Scanner: versão incompatível'; incomplete=1;; esac
 check_command Gitleaks gitleaks
@@ -47,9 +68,10 @@ if command -v node >/dev/null 2>&1 && [ -r node_modules/retire/lib/cli.js ]; the
   retire_version=$(timeout 10s node node_modules/retire/lib/cli.js --version 2>/dev/null || true)
   if [ "$retire_version" = 6.1.2 ]; then printf 'Retire.js: instalado no lockfile e executável (%s); operacional: não testado\n' "$retire_version"; else printf 'Retire.js: versão incompatível ou consulta falhou (%s)\n' "${retire_version:-indisponível}"; incomplete=1; fi
 else printf '%s\n' 'Retire.js: dependência local ausente; operacional: não testado'; incomplete=1; fi
-if [ -n "${COVIL_OSV_DB:-}" ] && [ -d "$COVIL_OSV_DB" ] && [ -r "$COVIL_OSV_DB" ]; then printf '%s\n' 'OSV-Scanner: diretório de base configurado e legível; conteúdo, atualidade e compatibilidade não verificados'; else printf '%s\n' 'OSV-Scanner: COVIL_OSV_DB ausente ou inacessível'; incomplete=1; fi
-if [ -n "${COVIL_RETIRE_DB:-}" ] && [ -r "$COVIL_RETIRE_DB" ] && [ -f "$COVIL_RETIRE_DB" ]; then printf '%s\n' 'Retire.js: base local configurada e legível; licença, integridade e atualidade não verificadas'; else printf '%s\n' 'Retire.js: COVIL_RETIRE_DB ausente ou inacessível'; incomplete=1; fi
-if [ -n "${COVIL_SEMGREP_RULES:-}" ] && [ -r "$COVIL_SEMGREP_RULES" ] && [ -f "$COVIL_SEMGREP_RULES" ]; then printf '%s\n' 'Semgrep: arquivo local de regras legível; licença e validade não verificadas'; else printf '%s\n' 'Semgrep: COVIL_SEMGREP_RULES ausente ou inacessível'; incomplete=1; fi
+if [ -n "${COVIL_OSV_DB:-}" ] && [ -d "$COVIL_OSV_DB" ] && [ -r "$COVIL_OSV_DB" ]; then printf '%s\n' 'OSV-Scanner: diretório de base configurado e legível'; check_data_record osv-scanner "$COVIL_OSV_DB"; else printf '%s\n' 'OSV-Scanner: COVIL_OSV_DB ausente ou inacessível'; incomplete=1; fi
+if [ -n "${COVIL_RETIRE_DB:-}" ] && [ -r "$COVIL_RETIRE_DB" ] && [ -f "$COVIL_RETIRE_DB" ]; then printf '%s\n' 'Retire.js: base local configurada e legível'; check_data_record retirejs "$(dirname "$COVIL_RETIRE_DB")"; else printf '%s\n' 'Retire.js: COVIL_RETIRE_DB ausente ou inacessível'; incomplete=1; fi
+if [ -n "${COVIL_SEMGREP_RULES:-}" ] && [ -r "$COVIL_SEMGREP_RULES" ] && [ -f "$COVIL_SEMGREP_RULES" ]; then printf '%s\n' 'Semgrep: arquivo local de regras legível'; check_data_record semgrep "$(dirname "$COVIL_SEMGREP_RULES")"; else printf '%s\n' 'Semgrep: COVIL_SEMGREP_RULES ausente ou inacessível'; incomplete=1; fi
+if [ -r "$COVIL_INSPECT_DATA_HOME/metadata/gitleaks.json" ] && python3 "$SCRIPT_DIR/scanner-data-utils.py" verify --root "$COVIL_INSPECT_DATA_HOME/gitleaks" --record "$COVIL_INSPECT_DATA_HOME/metadata/gitleaks.json" --component gitleaks >/dev/null 2>&1; then printf '%s\n' 'Gitleaks: proveniência das regras embutidas validada'; else printf '%s\n' 'Gitleaks: proveniência ainda não preparada'; incomplete=1; fi
 check_command bubblewrap bwrap
 if command -v bwrap >/dev/null 2>&1; then
   if timeout 5s bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev -- /usr/bin/true >/dev/null 2>&1; then

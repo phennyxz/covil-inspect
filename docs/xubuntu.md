@@ -10,7 +10,7 @@ bash scripts/install-dependencies.sh --apply retirejs
 
 O diagnóstico é somente leitura. Ele mostra distribuição/arquitetura, disponibilidade e versão de Node/npm, ClamAV, YARA, OSV-Scanner, Gitleaks, Retire.js, Semgrep CE, bubblewrap e prlimit; verifica caminhos configurados para bases/regras e faz um ensaio mínimo de criação de namespace Bubblewrap (sem montar pacote ou executar scanner). Retorna `0` quando não encontra ausência/incompatibilidade nas verificações realizadas, `2` quando o diagnóstico está incompleto ou encontra dependência/configuração incompatível e `1` para uso inválido. Mesmo `0` não significa teste operacional: o script não executa fixture, não prova isolamento completo, licença, integridade ou atualidade das bases, e nunca instala/atualiza nada.
 
-Variáveis locais opcionais: `COVIL_YARA_RULES`, `COVIL_OSV_DB` (raiz do cache offline OSV), `COVIL_RETIRE_DB` (arquivo `jsrepository.json`) e `COVIL_SEMGREP_RULES` (arquivo YAML local). O script não imprime os caminhos completos nem lê conteúdo sensível das regras; registra apenas a condição legível/inacessível. Gitleaks usa regras embutidas no executável.
+Os dados e a configuração dos inspetores ficam por padrão em `$HOME/.local/share/covil-inspect`. O operador pode escolher outra raiz com `COVIL_INSPECT_DATA_HOME=/caminho/absoluto`; o caminho será gravado na configuração privada `scanner-data.env` (modo 0600). As variáveis preparadas são carregadas automaticamente pelo diagnóstico e pelo comando de rodada. Overrides explícitos no ambiente continuam tendo precedência. A configuração é lida como dados, nunca como shell executável.
 
 `install-dependencies.sh` detecta Ubuntu/Xubuntu e apresenta plano sem alteração por padrão. `--apply` é obrigatório. APT tem prioridade quando o candidato corresponde à versão fixada; usa os repositórios e validação de assinaturas já configurados. OSV-Scanner 2.7.1 e Gitleaks 8.30.1 usam a release oficial do GitHub quando o candidato APT é ausente/incompatível. O instalador recusa substituir executável gerenciado pelo APT. Retire.js é dependência npm do projeto em versão exata; `--apply retirejs` executa `npm ci --ignore-scripts` no checkout. Semgrep CE 1.187.0 usa lock Python por hashes PyPI, baixa wheels como usuário comum e instala offline em venv root-owned; veja o procedimento abaixo. Nenhuma instalação é feita sem `--apply`.
 
@@ -46,28 +46,30 @@ bash scripts/install-dependencies.sh --apply gitleaks
 
 Para remover ferramentas APT, use o gerenciador de pacotes. Para binários instalados pelo fallback, confirme primeiro `dpkg -S /usr/bin/osv-scanner /usr/bin/gitleaks`; remova manualmente apenas os que não forem gerenciados e não forem compartilhados. O instalador não remove ferramentas.
 
-Semgrep CE 1.187.0 é instalado pelo fluxo acima em ambiente Python isolado, sem login, regras remotas ou telemetria; `/usr/bin/semgrep` e o runtime sob `/usr` ficam acessíveis ao sandbox. A licença LGPL-2.1 do mecanismo não licencia automaticamente as regras; não use regras remotas ou upstream sem análise jurídica. O Inspect exige YAML local e licença declarada. Para Retire.js, use `repository/jsrepository-v5.json` no commit oficial `da66c52a5a5a60f949d19adc04c0bd8ea38a24b9` (snapshot consultado em 2026-11-27), valide commit e hash do arquivo, registre data/origem/licença aplicável aos dados e configure `COVIL_RETIRE_DB`. Não atualize bases durante a inspeção.
+Semgrep CE 1.187.0 é instalado pelo fluxo acima em ambiente Python isolado, sem login, regras remotas ou telemetria. A licença LGPL-2.1 do mecanismo não licencia automaticamente regras; o preparo usa somente YAML local do repositório sob MIT. O snapshot Retire.js é fixado no commit `da66c52a5a5a60f949d19adc04c0bd8ea38a24b9`; ReversingLabs YARA Rules no commit `e0a0be54aa1e11ccfd6854e4f19e9476f328fd84` (MIT). OSV-Scanner 2.7.1 usa a sintaxe oficial de download offline da versão fixada; OSV reúne dados com licenças de upstreams distintas.
 
-ClamAV usa `freshclam` oficial para preparar `/var/lib/clamav`; executar atualização requer autorização explícita e pode exigir conta administrativa. Verifique certificados de sistema legíveis em `/etc/clamav/certs`, versões, datas e hashes das bases `.cvd`/`.cld`. Não desabilite validação TLS nem inicie/alterne serviços automaticamente. YARA usa inicialmente ReversingLabs YARA Rules sob MIT. Snapshot registrado: commit `e0a0be54aa1e11ccfd6854e4f19e9476f328fd84`; verifique o SHA após obter o repositório por HTTPS e registre o hash SHA-256 do arquivo de regras efetivamente configurado. O commit upstream não está assinado/verificado pelo GitHub, então a origem HTTPS, o SHA fixado, a licença e o hash do arquivo devem constar no registro de homologação. Valide compatibilidade com YARA 4.5.0 antes de apontar `COVIL_YARA_RULES`. O executor aceita arquivo único, então selecione/consolide módulos e includes e verifique-os antes da rodada.
-
-Para OSV-Scanner, o download inicial é uma ação separada da inspeção e só deve ser executado após autorização explícita do operador: `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/caminho/osv-cache osv-scanner --offline-vulnerabilities --download-offline-databases <diretório-vazio-de-fixture>`. O modo de inspeção continua offline e aponta para a base preexistente; registre horário UTC, versão, origem oficial, licença aplicável e hashes. Consulte a documentação oficial para limitações de ecossistema/cobertura. Para Retire.js, o arquivo de base da tag v6.1.2 é dado de vulnerabilidade separado da licença do executável; valide e registre hash/data antes de uso.
-
-Todas as instalações e downloads acima são planos, não ações executadas automaticamente por `check-dependencies.sh`. O instalador apresenta plano por padrão; use `--apply` somente depois de revisar cada ação. A atualização de bases/regra não ocorre ao rodar scanners. Configure `COVIL_YARA_RULES`, `COVIL_SEMGREP_RULES`, `COVIL_OSV_DB` e `COVIL_RETIRE_DB` com caminhos absolutos e licenças aprovadas. O diagnóstico não baixa nem altera o sistema.
-
-Para executar a rodada consolidada real no terminal do operador, da raiz do checkout, configure caminhos locais verificados e execute:
+O preparo é explícito, individual ou para todos. Sem `--apply`, não cria diretório nem inicia downloads. A primeira preparação não atualiza dados previamente válidos; `--update` é uma ação separada, aceita apenas para feeds mutáveis ClamAV e OSV-Scanner. YARA e Retire.js permanecem nos snapshots fixados. Gitleaks não baixa dados: sua proveniência registra as regras embutidas no binário.
 
 ```sh
-COVIL_RUN_REAL_SCANS=1 \
-COVIL_YARA_RULES=/caminho/regras.yar \
-COVIL_YARA_RULES_LICENSE=MIT \
-COVIL_OSV_DB=/caminho/osv-cache \
-COVIL_RETIRE_DB=/caminho/jsrepository-v5.json \
-COVIL_SEMGREP_RULES="$PWD/rules/semgrep-hom003.yml" \
-COVIL_SEMGREP_RULES_LICENSE=MIT \
-npm test
+# Plano somente leitura (todos ou componente individual)
+bash scripts/prepare-scanner-data.sh all
+bash scripts/prepare-scanner-data.sh yara
+
+# Após revisar origens, versões e licenças, autorizar aquisição/preparação
+bash scripts/prepare-scanner-data.sh --apply all
+
+# Atualizações são explícitas e independentes da inspeção
+bash scripts/prepare-scanner-data.sh --apply --update clamav
+bash scripts/prepare-scanner-data.sh --apply --update osv-scanner
+
+# Diagnóstico local e rodada completa com os dados preparados
+bash scripts/check-dependencies.sh
+bash scripts/run-operational-round.sh
 ```
 
-`test/operational-round.test.ts` usa fixture VLG benigna mantida no teste, não executa seu conteúdo e aciona o executor de produção. Requer os seis scanners, regras/bases e Bubblewrap funcionais. A CA no teste permanece simulada. O teste real falha se houver ferramenta ausente, saída inválida ou evidência inconsistente; sem `COVIL_RUN_REAL_SCANS=1` ele fica skipped. A saída registra versão, estado, contagem de achados, hashes das evidências e orçamento, nunca saída nativa ou trechos de conteúdo.
+O script deve ser executado como usuário comum, não chama `sudo`, e prepara bases/certificados em diretório privado do usuário. ClamAV usa FreshClam oficial e certificados `.crt` do pacote instalado; a validação requer `sigtool` e um scan benigno. YARA consolida includes do snapshot, valida caminhos/ciclos e compila/inspeciona uma fixture benigna. OSV-Scanner baixa a base usando `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY` e `--offline-vulnerabilities --download-offline-databases`, valida ZIPs e executa scan offline benigno. Retire.js valida o JSON v5 e o executa contra fixture benigna. Semgrep valida as regras locais sem métricas ou configuração remota. Cada conjunto recebe manifesto com origem, versão/commit, licença, data UTC, tamanho e SHA-256 por arquivo. O operador pode rever os manifestos em `$HOME/.local/share/covil-inspect/metadata/`; dados externos não pertencem ao Git.
+
+O arquivo `scanner-data.env` persiste os caminhos preparados para o diagnóstico e execução. Ele não é carregado via `source` ou `eval`, tem modo 0600 e aceita somente chaves conhecidas. `check-dependencies.sh` não altera nem atualiza dados; verifica instalação/configuração e proveniência por metadados. `run-operational-round.sh` verifica todos os hashes completos sob lock compartilhado e só então compila/executa a fixture operacional pelo executor HOM-003. Durante uma inspeção não há atualização de bases. Cache de evidências continua desativado. A saída do teste operacional mostra evidências normalizadas, nunca conteúdo submetido ou saída nativa.
 
 ### Namespaces e AppArmor
 

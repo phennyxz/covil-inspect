@@ -140,8 +140,12 @@ test('Semgrep Python lock pins the full PyPI wheel set and installer is offline/
 test('Semgrep default plan does not download wheels or create a virtual environment', () => {
   const result = spawnSync('/bin/bash', ['scripts/install-dependencies.sh', 'semgrep'], { encoding: 'utf8' });
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-  assert.match(result.stdout, /Plano apenas/);
-  assert.match(result.stdout, /67 wheels/);
+  if (/já está instalado na versão compatível/.test(result.stdout)) {
+    assert.match(result.stdout, /nenhuma alteração necessária/);
+  } else {
+    assert.match(result.stdout, /Plano apenas/);
+    assert.match(result.stdout, /67 wheels/);
+  }
   assert.doesNotMatch(result.stdout, /Downloading|Installing collected|Criando venv/);
 });
 
