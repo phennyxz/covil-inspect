@@ -20,6 +20,7 @@ for component in clamav yara osv-scanner gitleaks retirejs semgrep; do
   python3 "$SCRIPT_DIR/scanner-data-utils.py" verify --root "$root" --record "$record" --component "$component" --full-hash
 done
 [[ -r "$COVIL_CLAMAV_DB/main.cvd" || -r "$COVIL_CLAMAV_DB/main.cld" ]] || { printf '%s\n' 'Base main do ClamAV ausente.' >&2; exit 2; }
+[[ -r "$COVIL_CLAMAV_DB/daily.cvd" || -r "$COVIL_CLAMAV_DB/daily.cld" ]] || { printf '%s\n' 'Base daily do ClamAV ausente.' >&2; exit 2; }
 [[ -r "$COVIL_CLAMAV_CERTS/clamav.crt" ]] || { printf '%s\n' 'Certificado ClamAV ausente.' >&2; exit 2; }
 [[ -r "$COVIL_YARA_RULES" && "$COVIL_YARA_RULES_LICENSE" == MIT ]] || { printf '%s\n' 'Regras/licença YARA ausentes ou incompatíveis.' >&2; exit 2; }
 [[ -r "$COVIL_OSV_DB/osv-scalibr" && -d "$COVIL_OSV_DB/osv-scalibr" ]] || { printf '%s\n' 'Base OSV offline ausente.' >&2; exit 2; }

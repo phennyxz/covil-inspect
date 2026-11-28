@@ -157,6 +157,7 @@ prepare_clamav() {
     count=$((count + 1))
   done < <(find "$cert_source" -maxdepth 1 -type f -name '*.crt' -print0)
   (( count > 0 )) || { printf '%s\n' 'Nenhum certificado ClamAV .crt foi encontrado no pacote instalado.' >&2; return 1; }
+  [[ -r "$stage/certs/clamav.crt" ]] || { printf '%s\n' 'Certificado clamav.crt esperado pelo executor não foi encontrado.' >&2; return 1; }
   local conf
   conf=$(mktemp "$DATA_HOME/.staging/freshclam.XXXXXX.conf")
   chmod 0600 "$conf"; work_dirs+=("$conf")

@@ -126,6 +126,7 @@ test('runner keeps the executor data destinations fixed and revalidates complete
   const executor = await readFile('src/deterministic/executor.ts', 'utf8');
   assert.match(runner, /--full-hash/);
   assert.match(runner, /COVIL_RUN_REAL_SCANS=1/);
+  assert.match(runner, /daily\.cvd/);
   assert.match(executor, /request\.databaseDirectory, '\/db'/);
   assert.match(executor, /request\.certificateDirectory, '\/etc\/clamav\/certs'/);
   assert.match(executor, /'--unshare-all'/);
