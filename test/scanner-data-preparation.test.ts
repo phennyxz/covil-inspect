@@ -38,34 +38,44 @@ test('scanner data preparation defaults to a no-write plan and requires explicit
   } finally { await rm(parent, { recursive: true, force: true }); }
 });
 
-test('ClamAV preparer validates FreshClam config, diagnoses failure classes, and cleans tracked stages and fixtures', { skip: process.getuid?.() === 0 }, async () => {
+test('all mode continues independent components and reports aggregate failure', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'covil-data-all-'));
+  try {
+    const fakeBin = join(root, 'bin'); await mkdir(fakeBin);
+    await writeFile(join(fakeBin, 'id'), '#!/bin/sh\nprintf "0\\n"\n', { mode: 0o755 });
+    const dataHome = join(root, 'not-created');
+    const run = spawnSync('/bin/bash', ['scripts/prepare-scanner-data.sh', '--apply', 'all'], {
+      encoding: 'utf8', env: { ...process.env, HOME: root, PATH: `${fakeBin}:${process.env.PATH}`, COVIL_INSPECT_DATA_HOME: dataHome },
+    });
+    assert.equal(run.status, 1, `${run.stdout}\n${run.stderr}`);
+    for (const name of ['clamav', 'yara', 'osv-scanner', 'gitleaks', 'retirejs', 'semgrep']) {
+      assert.match(run.stdout + run.stderr, new RegExp(`RESULTADO ${name}: FAIL`));
+    }
+    await assert.rejects(readFile(dataHome), { code: 'ENOENT' });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('ClamAV preparer snapshots system FreshClam bases without invoking FreshClam and cleans stages', { skip: process.getuid?.() === 0 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'covil-clam-prep-'));
-  const mockBin = join(root, 'bin'), certSource = join(root, 'cert-source');
-  await mkdir(mockBin); await mkdir(certSource);
+  const mockBin = join(root, 'bin'), certSource = join(root, 'cert-source'), systemDb = join(root, 'system-db');
+  await mkdir(mockBin); await mkdir(certSource); await mkdir(systemDb);
   await writeFile(join(certSource, 'clamav.crt'), 'mock certificate fixture\n');
+  await writeFile(join(systemDb, 'main.cvd'), 'mock main database\n');
+  await writeFile(join(systemDb, 'daily.cld'), 'mock daily database\n');
   const writeExecutable = async (name: string, source: string) => {
     const path = join(mockBin, name); await writeFile(path, source); await chmod(path, 0o755);
   };
-  await writeExecutable('freshclam', [
-    '#!/bin/bash', 'set -eu', 'args=" $* "',
-    'if [[ "$args" == *"--config-file="* && "$args" == *"--version"* && -n "${MOCK_FRESHCLAM_PREFLIGHT_ERROR:-}" ]]; then printf "%s\\n" "$MOCK_FRESHCLAM_PREFLIGHT_ERROR" >&2; exit 2; fi',
-    'if [[ "$args" == *"--config-file="* && "$args" == *"--stdout"* && -n "${MOCK_FRESHCLAM_UPDATE_ERROR:-}" ]]; then printf "%s\\n" "$MOCK_FRESHCLAM_UPDATE_ERROR" >&2; exit 2; fi',
-    'if [[ "$args" == *"--version"* ]]; then printf "ClamAV 1.5.4\\n"; exit 0; fi',
-    'config=', 'for arg in "$@"; do case "$arg" in --config-file=*) config=${arg#*=};; esac; done',
-    'grep -q "^DatabaseDirectory " "$config"', 'grep -q "^CVDCertsDirectory " "$config"',
-    'database=$(sed -n "s/^DatabaseDirectory //p" "$config")',
-    ': > "$database/main.cvd"', ': > "$database/daily.cvd"', 'printf "mock update complete\\n"',
-  ].join('\n'));
   await writeExecutable('sigtool', '#!/bin/bash\nprintf "ClamAV 1.5.4\\n"\nexit 0\n');
   await writeExecutable('clamscan', [
     '#!/bin/bash', 'if [[ "${1:-}" == --version ]]; then printf "ClamAV 1.5.4\\n"; exit 0; fi',
+    'args=" $* "', '[[ "$args" == *"--database="* && "$args" == *"--cvdcertsdir="* ]] || exit 3',
     'if [[ -n "${MOCK_CLAMSCAN_FAIL:-}" ]]; then printf "mock scanner failure\\n" >&2; exit 2; fi', 'exit 0',
   ].join('\n'));
   await writeExecutable('openssl', '#!/bin/bash\nexit 0\n');
   try {
     const run = (home: string, extra: Record<string, string> = {}) => spawnSync('/bin/bash', ['scripts/prepare-scanner-data.sh', '--apply', 'clamav'], {
       encoding: 'utf8', timeout: 15_000,
-      env: { ...process.env, HOME: home, PATH: `${mockBin}:${process.env.PATH}`, COVIL_INSPECT_DATA_HOME: join(home, 'data'), COVIL_CLAMAV_CERTS_SOURCE: certSource, ...extra },
+      env: { ...process.env, HOME: home, PATH: `${mockBin}:${process.env.PATH}`, COVIL_INSPECT_DATA_HOME: join(home, 'data'), COVIL_CLAMAV_CERTS_SOURCE: certSource, COVIL_CLAMAV_SYSTEM_DB: systemDb, ...extra },
     });
     const successHome = join(root, 'success-home'); await mkdir(successHome);
     await mkdir(join(successHome, 'data', '.staging', 'clamav.stale'), { recursive: true });
@@ -74,39 +84,32 @@ test('ClamAV preparer validates FreshClam config, diagnoses failure classes, and
     assert.equal(success.status, 0, `${success.stdout}\n${success.stderr}`);
     const staging = join(successHome, 'data', '.staging');
     assert.deepEqual(await readdir(staging), []);
-    assert.deepEqual(await readdir(join(successHome, 'data', 'clamav', 'db')), ['daily.cvd', 'main.cvd']);
-
-    for (const [label, error, expected] of [
-      ['parse', 'ERROR: Parse error at config: Unknown option BrokenDirective', /configuração FreshClam/],
-      ['open', "ERROR: Can't open/parse the config file", /abertura da configuração/],
-      ['permission', 'ERROR: Permission denied opening config file', /permissões\/acesso/],
-    ] as const) {
-      const failedHome = join(root, `failed-${label}`); await mkdir(failedHome);
-      const failed = run(failedHome, { MOCK_FRESHCLAM_PREFLIGHT_ERROR: error });
-      assert.notEqual(failed.status, 0);
-      assert.match(failed.stdout + failed.stderr, expected);
-      assert.match(failed.stdout + failed.stderr, /UID efetivo=.*dono:modo config=/);
-      assert.deepEqual(await readdir(join(failedHome, 'data', '.staging')), []);
-      await assert.rejects(readFile(join(failedHome, 'data', 'metadata', 'clamav.json')), { code: 'ENOENT' });
-    }
-
-    for (const [label, error, expected] of [
-      ['certificate', 'ERROR: CVD signature certificate verification failed', /certificado ou assinatura/],
-      ['download', 'ERROR: download connection timed out', /download\/rede/],
-    ] as const) {
-      const failedHome = join(root, `failed-${label}-update`); await mkdir(failedHome);
-      const failed = run(failedHome, { MOCK_FRESHCLAM_UPDATE_ERROR: error });
-      assert.notEqual(failed.status, 0);
-      assert.match(failed.stdout + failed.stderr, expected);
-      assert.deepEqual(await readdir(join(failedHome, 'data', '.staging')), []);
-      await assert.rejects(readFile(join(failedHome, 'data', 'metadata', 'clamav.json')), { code: 'ENOENT' });
-    }
+    assert.deepEqual(await readdir(join(successHome, 'data', 'clamav', 'db')), ['daily.cld', 'main.cvd']);
+    const freshclam = await readFile(join(mockBin, 'freshclam')).catch(() => undefined);
+    assert.equal(freshclam, undefined, 'snapshot local não deve chamar FreshClam nem duplicar download');
 
     const scanFailureHome = join(root, 'failed-scan-home'); await mkdir(scanFailureHome);
     const scanFailure = run(scanFailureHome, { MOCK_CLAMSCAN_FAIL: '1' });
     assert.notEqual(scanFailure.status, 0);
     assert.deepEqual(await readdir(join(scanFailureHome, 'data', '.staging')), []);
     await assert.rejects(readFile(join(scanFailureHome, 'data', 'metadata', 'clamav.json')), { code: 'ENOENT' });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('YARA pinned license is recognized from the canonical MIT text, not a title string', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'covil-mit-license-'));
+  try {
+    const license = join(root, 'LICENSE');
+    await writeFile(license, [
+      'Copyright (c) 2020 ReversingLabs',
+      'Permission is hereby granted, free of charge, to any person obtaining a copy of',
+      'to deal in the Software without restriction',
+      'The above copyright notice and this permission notice shall be included',
+      'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND',
+    ].join('\n'));
+    assert.equal((await runHelper(['validate-mit-license', license])).status, 0);
+    await writeFile(license, 'MIT License\nAll rights reserved.\n');
+    assert.equal((await runHelper(['validate-mit-license', license])).status, 1);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -169,9 +172,39 @@ test('Retire.js and OSV cache validators reject malformed data and accept contro
     const zip = join(osv, 'osv-scalibr', 'npm', 'all.zip');
     const created = spawnSync('python3', ['-c', 'import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],"w"); z.writestr("OSV-2026-1.json","{}")', zip], { encoding: 'utf8' });
     assert.equal(created.status, 0);
-    assert.equal((await runHelper(['validate-osv', osv])).status, 0);
+    assert.equal((await runHelper(['validate-osv', osv, '--ecosystem', 'npm'])).status, 0);
+    assert.equal((await runHelper(['validate-osv', osv, '--ecosystem', 'pypi'])).status, 1);
     await writeFile(zip, 'not a zip');
     assert.equal((await runHelper(['validate-osv', osv])).status, 1);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('OSV and Semgrep preparation validators reject empty or unproven coverage', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'covil-data-fixture-validation-'));
+  try {
+    const emptyOsv = join(root, 'empty-osv');
+    await mkdir(join(emptyOsv, 'osv-scalibr', 'npm'), { recursive: true });
+    assert.equal((await runHelper(['validate-osv', emptyOsv, '--ecosystem', 'npm'])).status, 1);
+
+    const validSemgrep = join(root, 'semgrep.json');
+    await writeFile(validSemgrep, JSON.stringify({ results: [
+      { check_id: 'covil.javascript.dynamic-eval-indicator', path: '/tmp/positive-eval.js' },
+      { check_id: 'covil.javascript.function-constructor-indicator', path: '/tmp/positive-function.js' },
+    ] }));
+    assert.equal((await runHelper(['validate-semgrep-result', validSemgrep])).status, 0);
+    await writeFile(validSemgrep, JSON.stringify({ results: [] }));
+    assert.equal((await runHelper(['validate-semgrep-result', validSemgrep])).status, 1);
+    await writeFile(validSemgrep, JSON.stringify({ results: [
+      { check_id: 'covil.javascript.dynamic-eval-indicator', path: '/tmp/negative.js' },
+      { check_id: 'covil.javascript.function-constructor-indicator', path: '/tmp/positive-function.js' },
+    ] }));
+    assert.equal((await runHelper(['validate-semgrep-result', validSemgrep])).status, 1);
+
+    const validOsvResult = join(root, 'osv-result.json');
+    await writeFile(validOsvResult, JSON.stringify({ results: [{ source: { path: '/fixture/package-lock.json' }, packages: [{ package: { name: 'minimist', version: '1.2.8' } }] }] }));
+    assert.equal((await runHelper(['validate-osv-result', validOsvResult])).status, 0);
+    await writeFile(validOsvResult, JSON.stringify({ results: [] }));
+    assert.equal((await runHelper(['validate-osv-result', validOsvResult])).status, 1);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -204,9 +237,13 @@ test('runner keeps the executor data destinations fixed and revalidates complete
   assert.match(executor, /request\.certificateDirectory, '\/etc\/clamav\/certs'/);
   assert.match(executor, /'--unshare-all'/);
   const preparer = await readFile('scripts/prepare-scanner-data.sh', 'utf8');
-  assert.match(preparer, /osv-scanner scan source --offline-vulnerabilities --download-offline-databases/);
-  assert.match(preparer, /osv-scanner scan source --offline --offline-vulnerabilities --format=json/);
-  assert.match(preparer, /freshclam --config-file="\$conf" --version/);
-  assert.match(preparer, /CVDCertsDirectory \$stage\/certs/);
+  assert.match(preparer, /osv-scanner scan source --data-source=native --offline-vulnerabilities --download-offline-databases/);
+  assert.match(preparer, /osv-scanner scan source --data-source=native --offline --offline-vulnerabilities --all-packages --format=json/);
+  assert.match(preparer, /COVIL_CLAMAV_SYSTEM_DB:-\/var\/lib\/clamav/);
+  assert.match(preparer, /sigtool --info=/);
+  assert.doesNotMatch(preparer, /freshclam --config-file/);
+  assert.match(preparer, /--ecosystem npm/);
+  assert.match(preparer, /positive-eval\.js/);
+  assert.match(preparer, /validate-semgrep-result/);
   assert.doesNotMatch(preparer, /stage=\$\(new_stage|fixture=\$\(make_empty_fixture/);
 });

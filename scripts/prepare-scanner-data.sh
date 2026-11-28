@@ -27,7 +27,7 @@ pending_record=
 
 usage() {
   printf '%s\n' 'Uso: bash scripts/prepare-scanner-data.sh [--apply] [--update] <clamav|yara|osv-scanner|retirejs|semgrep|gitleaks|all>'
-  printf '%s\n' 'Sem --apply apresenta somente o plano. --update atualiza somente os feeds mutáveis ClamAV/OSV; requer --apply.'
+  printf '%s\n' 'Sem --apply apresenta somente o plano. --update captura dados ClamAV do diretório mantido pelo FreshClam do sistema e atualiza a base OSV; requer --apply.'
 }
 
 while (($#)); do
@@ -54,7 +54,7 @@ if [[ "$component" != all ]]; then components=("$component"); fi
 
 plan_component() {
   case "$1" in
-    clamav) printf 'ClamAV %s: bases oficiais via freshclam, certificados locais do pacote e validação por sigtool/clamscan; destino %s/clamav.\n' "$CLAMAV_VERSION" "$DATA_HOME" ;;
+    clamav) printf 'ClamAV %s: snapshot das bases oficiais mantidas pelo FreshClam do sistema (%s), certificados locais e validação por sigtool/clamscan; destino %s/clamav.\n' "$CLAMAV_VERSION" "${COVIL_CLAMAV_SYSTEM_DB:-/var/lib/clamav}" "$DATA_HOME" ;;
     yara) printf 'YARA %s: snapshot ReversingLabs %s (MIT), consolidação, compilação/scan de verificação; destino %s/yara/rules.yar.\n' "$YARA_VERSION" "$YARA_COMMIT" "$DATA_HOME" ;;
     osv-scanner) printf 'OSV-Scanner %s: scan source --offline-vulnerabilities --download-offline-databases com cache em %s/osv; licença dos dados OSV agregados é mista por origem.\n' "$OSV_VERSION" "$DATA_HOME" ;;
     gitleaks) printf 'Gitleaks %s: sem aquisição; registra proveniência das regras embutidas no binário MIT.\n' "$GITLEAKS_VERSION" ;;
@@ -67,6 +67,21 @@ printf 'Plano de preparação de dados locais: %s\n' "$DATA_HOME"
 if (( update )); then printf '%s\n' 'Modo: atualização explícita dos feeds ClamAV/OSV; snapshots YARA/Retire.js permanecem nos commits fixados.'; else printf '%s\n' 'Modo: preparação inicial/idempotente; feeds válidos existentes não serão atualizados.'; fi
 for item in "${components[@]}"; do plan_component "$item"; done
 if (( ! apply )); then printf '%s\n' 'Plano apenas. Revise as origens e licenças; para aplicar, acrescente --apply.'; exit 0; fi
+if [[ "$component" == all ]]; then
+  overall_status=0
+  for item in "${components[@]}"; do
+    args=(--apply)
+    if (( update )); then args+=(--update); fi
+    args+=("$item")
+    if bash "$SCRIPT_DIR/prepare-scanner-data.sh" "${args[@]}"; then
+      printf 'RESULTADO %s: PASS\n' "$item"
+    else
+      printf 'RESULTADO %s: FAIL (preparação independente falhou; demais componentes continuam)\n' "$item" >&2
+      overall_status=1
+    fi
+  done
+  exit "$overall_status"
+fi
 if [[ $(id -u) -eq 0 ]]; then printf '%s\n' 'Execute como usuário comum; o preparo não usa sudo nem altera diretórios do sistema.' >&2; exit 2; fi
 [[ "$DATA_HOME" == /* && "$DATA_HOME" != / ]] || { printf '%s\n' 'COVIL_INSPECT_DATA_HOME deve ser caminho absoluto diferente de /.' >&2; exit 2; }
 if [[ -e "$DATA_HOME" && ( -L "$DATA_HOME" || ! -d "$DATA_HOME" ) ]]; then printf '%s\n' 'Diretório de dados existente não é um diretório real.' >&2; exit 2; fi
@@ -129,10 +144,23 @@ publish_dir() {
 }
 
 version_is() {
-  local tool=$1 expected=$2 output
+  local tool=$1 expected=$2 output probe_home probe_output
   command -v "$tool" >/dev/null 2>&1 || { printf '%s: dependência ausente.\n' "$tool" >&2; return 1; }
   case "$tool" in
     gitleaks) output=$(timeout 15s "$tool" version 2>&1 | head -n 2 || true) ;;
+    semgrep)
+      probe_home=$(mktemp -d "$DATA_HOME/.staging/semgrep-version.XXXXXX")
+      work_dirs+=("$probe_home")
+      probe_output="$probe_home/version.out"
+      if ! HOME="$probe_home" XDG_CONFIG_HOME="$probe_home/.config" SEMGREP_SETTINGS_FILE="$probe_home/settings.yml" timeout 20s "$tool" --version >"$probe_output" 2>&1; then
+        output=$(head -n 2 "$probe_output" | tr '\n' ' ')
+        rm -rf -- "$probe_home"
+        printf 'Semgrep não concluiu o probe de versão em HOME temporário: %s\n' "${output:-sem saída}" >&2
+        return 1
+      fi
+      output=$(head -n 2 "$probe_output")
+      rm -rf -- "$probe_home"
+      ;;
     *) output=$(timeout 15s "$tool" --version 2>&1 | head -n 2 || true) ;;
   esac
   [[ "$output" == *"$expected"* ]] || { printf '%s incompatível; esperado %s, observado: %s\n' "$tool" "$expected" "${output//$'\n'/ }" >&2; return 1; }
@@ -146,44 +174,25 @@ make_empty_fixture() {
   printf -v "$output_name" '%s' "$created_fixture"
 }
 
-diagnose_freshclam_failure() {
-  local log=$1 config=$2 database=$3 certificates=$4 category detail config_meta database_meta cert_meta
-  if grep -Eiq 'permission denied|operation not permitted|read-only file system|access denied' "$log"; then
-    category='permissões/acesso ao caminho'
-  elif grep -Eiq 'certificate|signature|public key|verification|verify' "$log"; then
-    category='certificado ou assinatura'
-  elif grep -Eiq 'parse error|unknown option|invalid configuration|configuration syntax' "$log"; then
-    category='configuração FreshClam'
-  elif grep -Eiq "can.t open/parse the config file" "$log"; then
-    category='abertura da configuração (permissão, política de acesso ou causa não detalhada)'
-  elif grep -Eiq 'configuration|config file' "$log"; then
-    category='configuração FreshClam'
-  elif grep -Eiq 'resolve|DNS|timed out|timeout|network|HTTP|mirror|download|connection' "$log"; then
-    category='download/rede'
-  else
-    category='falha operacional FreshClam não classificada'
-  fi
-  detail=$(tail -n 5 "$log" | tr -cd '\11\12\15\40-\176' | sed "s|$DATA_HOME|<data-home>|g")
-  detail=${detail:0:600}
-  config_meta=$(stat -c '%u:%a' "$config" 2>/dev/null || printf 'inacessível')
-  database_meta=$(stat -c '%u:%a' "$database" 2>/dev/null || printf 'inacessível')
-  cert_meta=$(stat -c '%u:%a' "$certificates" 2>/dev/null || printf 'inacessível')
-  printf 'FreshClam falhou (%s). UID efetivo=%s; dono:modo config=%s, banco=%s, certificados=%s. Saída final: %s\n' \
-    "$category" "$(id -u)" "$config_meta" "$database_meta" "$cert_meta" "${detail:-sem mensagem nativa}"
-}
-
 prepare_clamav() {
-  local target="$DATA_HOME/clamav" stage cert_source cert count file fixture
-  if (( ! update )) && validate_existing clamav "$target"; then printf '%s\n' 'ClamAV: base e proveniência já válidas; sem atualização.'; return; fi
+  local target="$DATA_HOME/clamav" stage cert_source db_source cert count file fixture base_count
+  if (( ! update )) && component_config_valid clamav; then printf '%s\n' 'ClamAV: base e proveniência já válidas; sem atualização.'; return; fi
   if (( ! update )) && [[ -e "$target" ]]; then printf '%s\n' 'ClamAV existente não passou na validação; use --update --apply para substituí-la após revisar.' >&2; return 1; fi
-  version_is freshclam "$CLAMAV_VERSION"
   version_is sigtool "$CLAMAV_VERSION"
   version_is clamscan "$CLAMAV_VERSION"
+  db_source=${COVIL_CLAMAV_SYSTEM_DB:-/var/lib/clamav}
   cert_source=${COVIL_CLAMAV_CERTS_SOURCE:-/etc/clamav/certs}
+  [[ -d "$db_source" && ! -L "$db_source" ]] || { printf 'Bases mantidas pelo FreshClam não encontradas ou inseguras: %s. Atualize-as pelo procedimento normal do sistema e repita o snapshot.\n' "$db_source" >&2; return 1; }
   [[ -d "$cert_source" && ! -L "$cert_source" ]] || { printf 'Certificados ClamAV ausentes/inseguros: %s\n' "$cert_source" >&2; return 1; }
   new_stage clamav stage
   mkdir -m 0700 "$stage/db" "$stage/certs"
-  if (( update )) && [[ -d "$target/db" && -d "$target/certs" ]]; then cp -a -- "$target/db/." "$stage/db/"; cp -a -- "$target/certs/." "$stage/certs/"; fi
+  base_count=0
+  while IFS= read -r -d '' file; do
+    [[ -f "$file" && ! -L "$file" && -r "$file" ]] || { printf 'Base ClamAV não é arquivo regular legível: %s\n' "$(basename "$file")" >&2; return 1; }
+    install -m 0600 -- "$file" "$stage/db/$(basename "$file")"
+    base_count=$((base_count + 1))
+  done < <(find "$db_source" -maxdepth 1 -type f \( -name '*.cvd' -o -name '*.cld' -o -name '*.cvd.sign' -o -name '*.cld.sign' \) -print0)
+  (( base_count > 0 )) || { printf 'Nenhuma base CVD/CLD legível no diretório FreshClam %s.\n' "$db_source" >&2; return 1; }
   count=0
   while IFS= read -r -d '' cert; do
     [[ -f "$cert" && ! -L "$cert" ]] || { printf '%s\n' 'Certificado ClamAV não é arquivo regular.' >&2; return 1; }
@@ -193,40 +202,17 @@ prepare_clamav() {
   done < <(find "$cert_source" -maxdepth 1 -type f -name '*.crt' -print0)
   (( count > 0 )) || { printf '%s\n' 'Nenhum certificado ClamAV .crt foi encontrado no pacote instalado.' >&2; return 1; }
   [[ -r "$stage/certs/clamav.crt" ]] || { printf '%s\n' 'Certificado clamav.crt esperado pelo executor não foi encontrado.' >&2; return 1; }
-  local conf
-  conf=$(mktemp "$DATA_HOME/.staging/freshclam.XXXXXX.conf")
-  work_dirs+=("$conf"); chmod 0600 "$conf"
-  cat > "$conf" <<EOF
-DatabaseDirectory $stage/db
-CVDCertsDirectory $stage/certs
-DatabaseMirror database.clamav.net
-EOF
-  local probe_log="$stage/freshclam-config-check.log" update_log="$stage/freshclam-update.log"
-  if ! freshclam --config-file="$conf" --version >"$probe_log" 2>&1; then
-    diagnose_freshclam_failure "$probe_log" "$conf" "$stage/db" "$stage/certs"
-    return 1
-  fi
-  grep -Fq "ClamAV $CLAMAV_VERSION" "$probe_log" || { printf 'Configuração aceita por FreshClam, mas versão observada diverge de %s.\n' "$CLAMAV_VERSION" >&2; return 1; }
-  [[ -r "$conf" && -x "$(dirname "$conf")" && -w "$stage/db" && -x "$stage/db" && -r "$stage/certs/clamav.crt" ]] || {
-    printf 'Permissões insuficientes para FreshClam: UID=%s; configuração legível, banco gravável e certificado legível são obrigatórios.\n' "$(id -u)" >&2
-    return 1
-  }
-  if ! freshclam --config-file="$conf" --cvdcertsdir="$stage/certs" --stdout >"$update_log" 2>&1; then
-    diagnose_freshclam_failure "$update_log" "$conf" "$stage/db" "$stage/certs"
-    return 1
-  fi
-  for file in "$stage"/db/main.cvd "$stage"/db/main.cld "$stage"/db/daily.cvd "$stage"/db/daily.cld; do
+  for file in "$stage"/db/main.cvd "$stage"/db/main.cld "$stage"/db/daily.cvd "$stage"/db/daily.cld "$stage"/db/bytecode.cvd "$stage"/db/bytecode.cld; do
     [[ -f "$file" ]] || continue
-    sigtool --info="$file" >/dev/null
+    sigtool --info="$file" >/dev/null || { printf 'sigtool não validou %s\n' "$(basename "$file")" >&2; return 1; }
   done
-  [[ -f "$stage/db/main.cvd" || -f "$stage/db/main.cld" ]] || { printf '%s\n' 'Base oficial main do ClamAV ausente após freshclam.' >&2; return 1; }
-  [[ -f "$stage/db/daily.cvd" || -f "$stage/db/daily.cld" ]] || { printf '%s\n' 'Base oficial daily do ClamAV ausente após freshclam.' >&2; return 1; }
+  [[ -f "$stage/db/main.cvd" || -f "$stage/db/main.cld" ]] || { printf '%s\n' 'Base oficial main ausente no snapshot do diretório FreshClam.' >&2; return 1; }
+  [[ -f "$stage/db/daily.cvd" || -f "$stage/db/daily.cld" ]] || { printf '%s\n' 'Base oficial daily ausente no snapshot do diretório FreshClam.' >&2; return 1; }
   make_empty_fixture fixture
   printf 'COVIL harmless scanner-data validation\n' > "$fixture/empty.txt"
-  clamscan --database="$stage/db" --cvdcertsdir="$stage/certs" --no-summary "$fixture/empty.txt" >/dev/null
-  rm -f -- "$probe_log" "$update_log"
+  clamscan --database="$stage/db" --cvdcertsdir="$stage/certs" --no-summary "$fixture/empty.txt" >/dev/null || { printf '%s\n' 'ClamAV não carregou/validou o snapshot local com os certificados copiados.' >&2; return 1; }
   chmod -R go-rwx "$stage"
-  record_data clamav "$stage" 'https://database.clamav.net (FreshClam oficial); certificados do pacote local ClamAV' "$CLAMAV_VERSION" 'ClamAV official signature data; upstream terms apply (no single SPDX license declared)'
+  record_data clamav "$stage" "snapshot local de $db_source (bases oficiais já mantidas pelo FreshClam do sistema); certificados do pacote em $cert_source" "$CLAMAV_VERSION" 'ClamAV official signature data; upstream terms apply (no single SPDX license declared)'
   publish_dir "$stage" "$target"
   publish_record clamav
   printf '%s\n' 'ClamAV: bases/certificados verificados, validados pelo scanner e publicados localmente.'
@@ -234,7 +220,7 @@ EOF
 
 prepare_yara() {
   local target="$DATA_HOME/yara" stage repo fixture result
-  if validate_existing yara "$target"; then printf '%s\n' 'YARA: snapshot fixado já válido; sem novo download.'; return; fi
+  if component_config_valid yara; then printf '%s\n' 'YARA: snapshot fixado e licença já válidos; sem novo download.'; return; fi
   [[ ! -e "$target" ]] || { printf '%s\n' 'Snapshot YARA existente não passou na validação; mova-o para backup antes de preparar novamente.' >&2; return 1; }
   version_is yara "$YARA_VERSION"
   new_stage yara stage
@@ -244,7 +230,7 @@ prepare_yara() {
   git -C "$repo" fetch --quiet --depth=1 origin "$YARA_COMMIT"
   [[ $(git -C "$repo" rev-parse FETCH_HEAD) == "$YARA_COMMIT" ]] || { printf '%s\n' 'Commit recebido do snapshot YARA diverge do fixado.' >&2; return 1; }
   git -C "$repo" checkout --quiet --detach "$YARA_COMMIT"
-  grep -qi 'MIT License' "$repo/LICENSE" || { printf '%s\n' 'Licença MIT esperada do snapshot YARA ausente.' >&2; return 1; }
+  python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-mit-license "$repo/LICENSE"
   install -m 0600 "$repo/LICENSE" "$stage/LICENSE"
   python3 "$SCRIPT_DIR/scanner-data-utils.py" bundle-yara --source "$repo/yara" --output "$stage/rules.yar" --manifest "$stage/source-files.json"
   make_empty_fixture fixture; printf 'benign fixture\n' > "$fixture/empty.txt"
@@ -263,7 +249,7 @@ prepare_yara() {
 
 prepare_osv() {
   local target="$DATA_HOME/osv" stage fixture output
-  if (( ! update )) && validate_existing osv-scanner "$target"; then printf '%s\n' 'OSV-Scanner: cache offline válido; sem atualização.'; return; fi
+  if (( ! update )) && component_config_valid osv-scanner; then printf '%s\n' 'OSV-Scanner: cache offline com npm validado; sem atualização.'; return; fi
   if (( ! update )) && [[ -e "$target" ]]; then printf '%s\n' 'Cache OSV existente não passou na validação; use --update --apply para substituí-lo após revisar.' >&2; return 1; fi
   version_is osv-scanner "$OSV_VERSION"
   new_stage osv stage
@@ -272,22 +258,28 @@ prepare_osv() {
     cp -a -- "$target/." "$stage/"
   fi
   make_empty_fixture fixture
-  OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="$stage" osv-scanner scan source --offline-vulnerabilities --download-offline-databases "$fixture"
-  python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-osv "$stage"
+  cat > "$fixture/package.json" <<'EOF'
+{"name":"covil-osv-data-bootstrap","version":"1.0.0","private":true,"dependencies":{"minimist":"1.2.8"}}
+EOF
+  cat > "$fixture/package-lock.json" <<'EOF'
+{"name":"covil-osv-data-bootstrap","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"covil-osv-data-bootstrap","version":"1.0.0","dependencies":{"minimist":"1.2.8"}},"node_modules/minimist":{"version":"1.2.8","resolved":"https://registry.npmjs.org/minimist/-/minimist-1.2.8.tgz"}}}
+EOF
+  OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="$stage" osv-scanner scan source --data-source=native --offline-vulnerabilities --download-offline-databases "$fixture"
+  python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-osv "$stage" --ecosystem npm
   output="$stage/validation.json"
-  OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="$stage" osv-scanner scan source --offline --offline-vulnerabilities --format=json "$fixture" > "$output"
-  node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"))' "$output"
+  OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="$stage" osv-scanner scan source --data-source=native --offline --offline-vulnerabilities --all-packages --format=json "$fixture" > "$output"
+  python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-osv-result "$output"
   rm -f -- "$output"
   chmod -R go-rwx "$stage"
   record_data osv-scanner "$stage" 'https://osv-vulnerabilities.storage.googleapis.com via OSV-Scanner offline database downloader' "$OSV_VERSION" 'Mixed upstream licenses; see https://google.github.io/osv.dev/data/'
   publish_dir "$stage" "$target"
   publish_record osv-scanner
-  printf '%s\n' 'OSV-Scanner: cache offline validado pela estrutura ZIP e por scan offline benigno.'
+  printf '%s\n' 'OSV-Scanner: base offline não vazia inclui npm e foi validada com package-lock real e scan sem rede.'
 }
 
 prepare_retirejs() {
   local target="$DATA_HOME/retire" stage fixture output
-  if validate_existing retirejs "$target"; then printf '%s\n' 'Retire.js: snapshot fixado já válido; sem novo download.'; return; fi
+  if component_config_valid retirejs; then printf '%s\n' 'Retire.js: snapshot fixado e proveniência já válidos; sem novo download.'; return; fi
   [[ ! -e "$target" ]] || { printf '%s\n' 'Snapshot Retire.js existente não passou na validação; mova-o para backup antes de preparar novamente.' >&2; return 1; }
   command -v node >/dev/null 2>&1 || { printf '%s\n' 'Node.js ausente para validar Retire.js.' >&2; return 1; }
   [[ $(node node_modules/retire/lib/cli.js --version 2>&1) == "$RETIRE_VERSION" ]] || { printf '%s\n' 'Retire.js local não corresponde à versão fixada.' >&2; return 1; }
@@ -310,16 +302,22 @@ prepare_retirejs() {
 
 prepare_semgrep() {
   local target="$DATA_HOME/semgrep" stage fixture output local_repo_commit
-  if validate_existing semgrep "$target"; then printf '%s\n' 'Semgrep: regras locais já válidas; sem cópia/download.'; return; fi
+  if component_config_valid semgrep; then printf '%s\n' 'Semgrep: regras locais e licença já válidas; sem cópia/download.'; return; fi
   [[ ! -e "$target" ]] || { printf '%s\n' 'Regras Semgrep existentes não passaram na validação; mova-as para backup antes de preparar.' >&2; return 1; }
   version_is semgrep "$SEMGREP_VERSION"
   new_stage semgrep stage
   install -m 0600 "$ROOT_DIR/rules/semgrep-hom003.yml" "$stage/semgrep-hom003.yml"
   install -m 0600 "$ROOT_DIR/rules/LICENSE-MIT.txt" "$stage/LICENSE-MIT.txt"
   make_empty_fixture fixture
+  printf 'const unsafeValue = eval("1 + 1");\n' > "$fixture/positive-eval.js"
+  printf 'const build = new Function("return 1");\n' > "$fixture/positive-function.js"
+  printf 'const parsed = JSON.parse("{}")\n' > "$fixture/negative.js"
+  printf 'export function identity(value: string): string { return value; }\n' > "$fixture/negative.ts"
+  mkdir -m 0700 "$stage/semgrep-home"
   output="$stage/validation.json"
-  semgrep scan --config="$stage/semgrep-hom003.yml" --metrics=off --disable-version-check --json "$fixture" > "$output"
-  node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"))' "$output"
+  HOME="$stage/semgrep-home" XDG_CONFIG_HOME="$stage/semgrep-home/.config" SEMGREP_SETTINGS_FILE="$stage/semgrep-home/settings.yml" semgrep scan --config="$stage/semgrep-hom003.yml" --metrics=off --disable-version-check --json "$fixture" > "$output"
+  python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-semgrep-result "$output"
+  rm -rf -- "$stage/semgrep-home"
   rm -f -- "$output"
   chmod -R go-rwx "$stage"
   local_repo_commit=$(git -C "$ROOT_DIR" rev-parse HEAD)
@@ -341,6 +339,19 @@ prepare_gitleaks() {
   printf '%s\n' 'Gitleaks: sem dados externos; versão/licença das regras embutidas registradas.'
 }
 
+component_config_valid() {
+  local name=$1 root="$DATA_HOME/$1"
+  validate_existing "$name" "$root" || return 1
+  case "$name" in
+    clamav) [[ -s "$root/certs/clamav.crt" && ( -s "$root/db/main.cvd" || -s "$root/db/main.cld" ) && ( -s "$root/db/daily.cvd" || -s "$root/db/daily.cld" ) ]] ;;
+    yara) [[ -s "$root/rules.yar" ]] && python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-mit-license "$root/LICENSE" >/dev/null ;;
+    osv-scanner) python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-osv "$root" --ecosystem npm >/dev/null ;;
+    retirejs) python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-retire "$root/jsrepository.json" >/dev/null ;;
+    semgrep) [[ -s "$root/semgrep-hom003.yml" ]] && python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-mit-license "$root/LICENSE-MIT.txt" >/dev/null ;;
+    gitleaks) return 0 ;;
+  esac
+}
+
 persist_config() {
   mkdir -p "$CONFIG_HOME"
   [[ ! -L "$CONFIG_HOME" && $(stat -c '%u' "$CONFIG_HOME") == "$(id -u)" ]] || { printf '%s\n' 'Diretório de configuração local não é seguro ou não pertence ao usuário.' >&2; return 1; }
@@ -349,17 +360,19 @@ persist_config() {
   work_dirs+=("$temporary")
   {
     printf 'COVIL_INSPECT_DATA_HOME=%s\n' "$DATA_HOME"
-    [[ -r "$(manifest_path clamav)" ]] && { printf 'COVIL_CLAMAV_DB=%s/clamav/db\n' "$DATA_HOME"; printf 'COVIL_CLAMAV_CERTS=%s/clamav/certs\n' "$DATA_HOME"; }
-    [[ -r "$(manifest_path yara)" ]] && { printf 'COVIL_YARA_RULES=%s/yara/rules.yar\nCOVIL_YARA_RULES_LICENSE=MIT\n' "$DATA_HOME"; }
-    [[ -r "$(manifest_path osv-scanner)" ]] && printf 'COVIL_OSV_DB=%s/osv\n' "$DATA_HOME"
-    [[ -r "$(manifest_path retirejs)" ]] && printf 'COVIL_RETIRE_DB=%s/retire/jsrepository.json\n' "$DATA_HOME"
-    [[ -r "$(manifest_path semgrep)" ]] && { printf 'COVIL_SEMGREP_RULES=%s/semgrep/semgrep-hom003.yml\nCOVIL_SEMGREP_RULES_LICENSE=MIT\n' "$DATA_HOME"; }
+    if component_config_valid clamav; then printf 'COVIL_CLAMAV_DB=%s/clamav/db\n' "$DATA_HOME"; printf 'COVIL_CLAMAV_CERTS=%s/clamav/certs\n' "$DATA_HOME"; fi
+    if component_config_valid yara; then printf 'COVIL_YARA_RULES=%s/yara/rules.yar\nCOVIL_YARA_RULES_LICENSE=MIT\n' "$DATA_HOME"; fi
+    if component_config_valid osv-scanner; then printf 'COVIL_OSV_DB=%s/osv\n' "$DATA_HOME"; fi
+    if component_config_valid retirejs; then printf 'COVIL_RETIRE_DB=%s/retire/jsrepository.json\n' "$DATA_HOME"; fi
+    if component_config_valid semgrep; then printf 'COVIL_SEMGREP_RULES=%s/semgrep/semgrep-hom003.yml\nCOVIL_SEMGREP_RULES_LICENSE=MIT\n' "$DATA_HOME"; fi
   } > "$temporary"
   chmod 0600 "$temporary"
   mv -f -- "$temporary" "$CONFIG_FILE"
   covil_load_scanner_data_config "$SCRIPT_DIR"
 }
 
+covil_exit_code=0
+trap 'covil_exit_code=$?; trap - EXIT; if ! persist_config; then (( covil_exit_code != 0 )) || covil_exit_code=1; fi; cleanup; exit "$covil_exit_code"' EXIT
 if (( update )); then
   printf '%s\n' 'Atualização solicitada; somente ClamAV e OSV-Scanner são feeds mutáveis.'
 fi
@@ -373,5 +386,4 @@ for item in "${components[@]}"; do
     gitleaks) prepare_gitleaks ;;
   esac
 done
-persist_config
 printf 'Configuração local persistida em %s/scanner-data.env (modo 0600).\n' "$DATA_HOME"

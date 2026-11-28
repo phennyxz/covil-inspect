@@ -152,21 +152,82 @@ def validate_retire(path: Path) -> None:
             raise ValueError(f"registro incompatível com jsrepository-v5: {name}")
 
 
-def validate_osv(root: Path) -> int:
+def validate_mit_license(path: Path) -> None:
+    text = " ".join(path.read_text(encoding="utf-8").split())
+    required = (
+        "Permission is hereby granted, free of charge, to any person obtaining a copy",
+        "to deal in the Software without restriction",
+        "The above copyright notice and this permission notice shall be included",
+        "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND",
+    )
+    if not all(marker in text for marker in required):
+        raise ValueError("texto da licença não corresponde ao formato MIT esperado")
+
+
+def validate_osv(root: Path, required_ecosystems: set[str] | None = None) -> int:
     tree = root / "osv-scalibr"
     if tree.is_symlink() or not tree.is_dir():
         raise ValueError("cache OSV não contém diretório osv-scalibr")
     archives = sorted(tree.rglob("*.zip"))
     if not archives:
         raise ValueError("cache OSV não contém bases ZIP")
+    observed = {archive_path.parent.name.lower() for archive_path in archives}
+    required = {name.lower() for name in (required_ecosystems or set())}
+    missing = required - observed
+    if missing:
+        raise ValueError("cache OSV sem bases para ecossistemas exigidos: " + ", ".join(sorted(missing)))
+    populated_entries = 0
     for archive_path in archives:
         with ZipFile(archive_path) as archive:
             bad = archive.testzip()
             if bad is not None:
                 raise ValueError(f"entrada ZIP OSV corrompida: {archive_path.relative_to(root)}")
-            if not archive.namelist():
+            names = archive.namelist()
+            if not names:
                 raise ValueError(f"base ZIP OSV vazia: {archive_path.relative_to(root)}")
+            populated_entries += len(names)
+    if populated_entries == 0:
+        raise ValueError("cache OSV não contém registros de vulnerabilidade")
     return len(archives)
+
+
+def validate_semgrep_result(path: Path) -> None:
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict) or not isinstance(value.get("results"), list):
+        raise ValueError("saída Semgrep não contém lista de resultados")
+    matches = value["results"]
+    if len(matches) != 2:
+        raise ValueError("Semgrep deve produzir exatamente um achado para cada controle positivo")
+    expected = {
+        "covil.javascript.dynamic-eval-indicator",
+        "covil.javascript.function-constructor-indicator",
+    }
+    observed = {
+        wanted
+        for item in matches if isinstance(item, dict)
+        if isinstance((identifier := item.get("check_id")), str)
+        for wanted in expected if identifier == wanted or identifier.endswith("." + wanted)
+    }
+    if observed != expected:
+        raise ValueError("Semgrep não encontrou exatamente os dois controles positivos esperados")
+    paths = {Path(item.get("path", "")).name for item in matches if isinstance(item, dict)}
+    if not {"positive-eval.js", "positive-function.js"}.issubset(paths):
+        raise ValueError("achados Semgrep não apontam para os fixtures positivos esperados")
+    if any(name in paths for name in ("negative.js", "negative.ts")):
+        raise ValueError("Semgrep encontrou achado em fixture negativa")
+
+
+def validate_osv_result(path: Path) -> None:
+    value = json.loads(path.read_text(encoding="utf-8"))
+    results = value.get("results") if isinstance(value, dict) else None
+    if not isinstance(results, list):
+        raise ValueError("saída OSV não contém lista de resultados")
+    for result in results:
+        source = result.get("source", {}) if isinstance(result, dict) else {}
+        packages = result.get("packages") if isinstance(result, dict) else None
+        if Path(str(source.get("path", ""))).name == "package-lock.json" and isinstance(packages, list) and packages:
+            return
+    raise ValueError("OSV não reconheceu pacotes do package-lock npm de validação")
 
 
 def main() -> int:
@@ -188,6 +249,13 @@ def main() -> int:
     retire.add_argument("path", type=Path)
     osv = sub.add_parser("validate-osv")
     osv.add_argument("path", type=Path)
+    osv.add_argument("--ecosystem", action="append", default=[])
+    mit = sub.add_parser("validate-mit-license")
+    mit.add_argument("path", type=Path)
+    semgrep = sub.add_parser("validate-semgrep-result")
+    semgrep.add_argument("path", type=Path)
+    osv_result = sub.add_parser("validate-osv-result")
+    osv_result.add_argument("path", type=Path)
     yara = sub.add_parser("bundle-yara")
     yara.add_argument("--source", type=Path, required=True)
     yara.add_argument("--output", type=Path, required=True)
@@ -202,7 +270,14 @@ def main() -> int:
         elif args.command == "validate-retire":
             validate_retire(args.path)
         elif args.command == "validate-osv":
-            print(f"Bases OSV ZIP válidas: {validate_osv(args.path)}")
+            count = validate_osv(args.path, set(args.ecosystem))
+            print(f"Bases OSV ZIP válidas: {count}; ecossistemas exigidos: {', '.join(args.ecosystem)}")
+        elif args.command == "validate-mit-license":
+            validate_mit_license(args.path)
+        elif args.command == "validate-semgrep-result":
+            validate_semgrep_result(args.path)
+        elif args.command == "validate-osv-result":
+            validate_osv_result(args.path)
         else:
             bundle_yara(args.source, args.output, args.manifest)
     except (OSError, ValueError, BadZipFile, json.JSONDecodeError) as error:
