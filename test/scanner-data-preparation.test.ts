@@ -208,6 +208,138 @@ test('OSV and Semgrep preparation validators reject empty or unproven coverage',
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('legacy component contracts map OSV and Retire data directories to their old v1 manifests and config variables', async () => {
+  const home = '/tmp/covil-contract-fixture';
+  const expected = [
+    ['osv-scanner', 'osv', 'osv-scanner.json', 'COVIL_OSV_DB=/tmp/covil-contract-fixture/osv'],
+    ['retirejs', 'retire', 'retirejs.json', 'COVIL_RETIRE_DB=/tmp/covil-contract-fixture/retire/jsrepository.json'],
+  ] as const;
+  for (const [component, directory, record, config] of expected) {
+    const paths = await runHelper(['contract', '--home', home, '--component', component]);
+    assert.equal(paths.status, 0, `${paths.stdout}\n${paths.stderr}`);
+    const parsed = JSON.parse(paths.stdout) as { root: string; record: string; config: Record<string, string> };
+    assert.equal(parsed.root, join(home, directory));
+    assert.equal(parsed.record, join(home, 'metadata', record));
+    assert.equal(Object.entries(parsed.config).map(([key, value]) => `${key}=${value}`).join('\n'), config);
+  }
+});
+
+test('OSV preparation publishes to the contract path and survives persistence, a new diagnostic process, and runner verification', { skip: process.getuid?.() === 0 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'covil-data-cycle-osv-'));
+  try {
+    const home = join(root, 'home'), bin = join(root, 'bin'), data = join(root, 'data');
+    await mkdir(home); await mkdir(bin);
+    const writeExecutable = async (name: string, body: string) => writeFile(join(bin, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
+    const downloadMarker = join(root, 'downloaded');
+    await writeExecutable('osv-scanner', [
+      'if [[ "${1:-}" == --version ]]; then echo "osv-scanner version: 2.7.1"; exit 0; fi',
+      'args=" $* "',
+      'if [[ "$args" == *"--download-offline-databases"* ]]; then',
+      '  mkdir -p "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY/osv-scalibr/npm"',
+      `  python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1], "w"); z.writestr("OSV-2026-1.json", """{"id":"OSV-2026-1"}"""); z.close()' "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY/osv-scalibr/npm/all.zip"`,
+      `  printf downloaded >> '${downloadMarker}'`,
+      '  exit 0',
+      'fi',
+      'fixture="${@: -1}"',
+      'python3 - "$fixture" <<\'PY\'',
+      'import json,sys',
+      'print(json.dumps({"results":[{"source":{"path":sys.argv[1]+"/package-lock.json"},"packages":[{"package":{"name":"minimist","version":"1.2.8"},"vulnerabilities":[]}]}]}))',
+      'PY',
+    ].join('\n'));
+    const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, COVIL_INSPECT_DATA_HOME: data };
+    const prep = spawnSync('/bin/bash', ['scripts/prepare-scanner-data.sh', '--apply', 'osv-scanner'], { encoding: 'utf8', env, timeout: 20_000 });
+    assert.equal(prep.status, 0, `${prep.stdout}\n${prep.stderr}`);
+    assert.equal(await readFile(downloadMarker, 'utf8'), 'downloaded');
+    await assert.rejects(readFile(join(data, 'osv-scanner')), { code: 'ENOENT' });
+    assert.ok((await readFile(join(data, 'metadata', 'osv-scanner.json'), 'utf8')).includes('covil-scanner-data-v1'));
+
+    const loaded = spawnSync('/bin/bash', ['-c', 'source scripts/scanner-data-config.sh; covil_load_scanner_data_config scripts; printf "%s\\n" "$COVIL_OSV_DB"'], { encoding: 'utf8', env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` } });
+    assert.equal(loaded.status, 0, `${loaded.stdout}\n${loaded.stderr}`);
+    assert.equal(loaded.stdout.trim(), join(data, 'osv'));
+
+    const diagnostic = spawnSync('/bin/bash', ['scripts/check-dependencies.sh'], { encoding: 'utf8', env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` }, timeout: 20_000 });
+    assert.match(diagnostic.stdout, /OSV-Scanner: diretório de base configurado e legível/);
+    assert.match(diagnostic.stdout, /osv-scanner: proveniência e tamanhos conferem/);
+    const contractCheck = spawnSync('python3', [helper, 'check-contract-config', '--home', data, '--component', 'osv-scanner'], { encoding: 'utf8', env: { ...process.env, COVIL_INSPECT_DATA_HOME: join(data), COVIL_OSV_DB: join(data, 'osv') } });
+    assert.equal(contractCheck.status, 0, `${contractCheck.stdout}\n${contractCheck.stderr}`);
+
+    const reused = spawnSync('/bin/bash', ['scripts/prepare-scanner-data.sh', '--apply', 'osv-scanner'], { encoding: 'utf8', env, timeout: 20_000 });
+    assert.equal(reused.status, 0, `${reused.stdout}\n${reused.stderr}`);
+    assert.equal(await readFile(downloadMarker, 'utf8'), 'downloaded', 'uma base npm íntegra deve ser reutilizada sem download');
+
+    const verified = spawnSync('/bin/bash', ['scripts/run-operational-round.sh', '--verify-only', 'osv-scanner'], { encoding: 'utf8', env, timeout: 20_000 });
+    assert.equal(verified.status, 0, `${verified.stdout}\n${verified.stderr}`);
+    assert.match(verified.stdout, /Integridade, conteúdo e mapeamento contratual verificados: osv-scanner/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('Retire.js data from the prior v1 preparation is revalidated and reused; tampering is reported without replacement', { skip: process.getuid?.() === 0 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'covil-data-cycle-retire-'));
+  try {
+    const home = join(root, 'home'), bin = join(root, 'bin'), data = join(root, 'data'), retire = join(data, 'retire');
+    await mkdir(home); await mkdir(bin); await mkdir(retire, { recursive: true });
+    const repository = join(retire, 'jsrepository.json');
+    await writeFile(repository, JSON.stringify({ jquery: { vulnerabilities: [], extractors: {} } }));
+    await writeFile(join(retire, 'LICENSE.md'), 'Apache License 2.0\n');
+    const record = spawnSync('python3', [helper, 'record', '--root', retire, '--output', join(data, 'metadata', 'retirejs.json'), '--component', 'retirejs', '--source', 'pinned prior v1 fixture', '--version', '6.1.2/da66c52a5a5a60f949d19adc04c0bd8ea38a24b9', '--license', 'Apache-2.0'], { encoding: 'utf8' });
+    assert.equal(record.status, 0, `${record.stdout}\n${record.stderr}`);
+    const curlMarker = join(root, 'curl-called');
+    await writeFile(join(bin, 'curl'), `#!/bin/sh\nprintf called >> '${curlMarker}'\nexit 99\n`, { mode: 0o755 });
+    await writeFile(join(bin, 'node'), '#!/bin/sh\nif [ "$1" = "node_modules/retire/lib/cli.js" ]; then echo 6.1.2; exit 0; fi\nexit 2\n', { mode: 0o755 });
+    const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, COVIL_INSPECT_DATA_HOME: data };
+    const prepared = spawnSync('/bin/bash', ['scripts/prepare-scanner-data.sh', '--apply', 'retirejs'], { encoding: 'utf8', env, timeout: 20_000 });
+    assert.equal(prepared.status, 0, `${prepared.stdout}\n${prepared.stderr}`);
+    assert.match(prepared.stdout, /Retire\.js: snapshot fixado e proveniência já válidos/);
+    await assert.rejects(readFile(curlMarker), { code: 'ENOENT' });
+    const loaded = spawnSync('/bin/bash', ['-c', 'source scripts/scanner-data-config.sh; covil_load_scanner_data_config scripts; printf "%s\\n" "$COVIL_RETIRE_DB"'], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(loaded.status, 0, `${loaded.stdout}\n${loaded.stderr}`);
+    assert.equal(loaded.stdout.trim(), join(data, 'retire', 'jsrepository.json'));
+    const diagnostic = spawnSync('/bin/bash', ['scripts/check-dependencies.sh'], { encoding: 'utf8', env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` }, timeout: 20_000 });
+    assert.match(diagnostic.stdout, /Retire\.js: base local configurada e legível/);
+    assert.match(diagnostic.stdout, /retirejs: proveniência e tamanhos conferem/);
+    const verified = spawnSync('/bin/bash', ['scripts/run-operational-round.sh', '--verify-only', 'retirejs'], { encoding: 'utf8', env, timeout: 20_000 });
+    assert.equal(verified.status, 0, `${verified.stdout}\n${verified.stderr}`);
+
+    await writeFile(repository, '{}');
+    const tampered = spawnSync('/bin/bash', ['scripts/prepare-scanner-data.sh', '--apply', 'retirejs'], { encoding: 'utf8', env, timeout: 20_000 });
+    assert.notEqual(tampered.status, 0);
+    assert.match(tampered.stderr, /tamanho divergente: jsrepository\.json/);
+    assert.equal(await readFile(repository, 'utf8'), '{}', 'o dado adulterado é preservado para análise, não substituído silenciosamente');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('Semgrep reuses prior hashes only after rerunning positive and negative controls', { skip: process.getuid?.() === 0 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'covil-semgrep-reuse-'));
+  try {
+    const home = join(root, 'home'), bin = join(root, 'bin'), data = join(root, 'data'), rules = join(data, 'semgrep');
+    await mkdir(home); await mkdir(bin); await mkdir(rules, { recursive: true });
+    await writeFile(join(rules, 'semgrep-hom003.yml'), await readFile('rules/semgrep-hom003.yml'));
+    await writeFile(join(rules, 'LICENSE-MIT.txt'), await readFile('rules/LICENSE-MIT.txt'));
+    const record = spawnSync('python3', [helper, 'record', '--root', rules, '--output', join(data, 'metadata', 'semgrep.json'), '--component', 'semgrep', '--source', 'local prior v1 fixture', '--version', '1.187.0', '--license', 'MIT'], { encoding: 'utf8' });
+    assert.equal(record.status, 0, `${record.stdout}\n${record.stderr}`);
+    const scanLog = join(root, 'semgrep-scans.log');
+    await writeFile(join(bin, 'semgrep'), [
+      '#!/bin/bash', 'set -eu',
+      'if [[ "${1:-}" == --version ]]; then echo "semgrep 1.187.0"; exit 0; fi',
+      'target="${@: -1}"',
+      `printf '%s\\n' "$target" >> '${scanLog}'`,
+      'test -s "$target/positive-eval.js"', 'test -s "$target/positive-function.js"',
+      'test -s "$target/negative.js"', 'test -s "$target/negative.ts"',
+      'python3 - "$target" <<\'PY\'',
+      'import json,sys,os',
+      'p=sys.argv[1]',
+      'print(json.dumps({"results":[{"check_id":"covil.javascript.dynamic-eval-indicator","path":os.path.join(p,"positive-eval.js")},{"check_id":"covil.javascript.function-constructor-indicator","path":os.path.join(p,"positive-function.js")}]}))',
+      'PY',
+    ].join('\n'), { mode: 0o755 });
+    const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, COVIL_INSPECT_DATA_HOME: data };
+    const reuse = spawnSync('/bin/bash', ['scripts/prepare-scanner-data.sh', '--apply', 'semgrep'], { encoding: 'utf8', env, timeout: 20_000 });
+    assert.equal(reuse.status, 0, `${reuse.stdout}\n${reuse.stderr}`);
+    const scans = (await readFile(scanLog, 'utf8')).trim().split('\n');
+    assert.ok(scans.length >= 2, 'revalidação no reuso e no persist deve executar o scanner');
+    assert.ok(scans.every(path => path.includes('/fixture.') && path.includes('/targets')));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test('saved scanner configuration is parsed as data and explicit environment wins', async () => {
   const root = await mkdtemp(join(tmpdir(), 'covil-data-config-'));
   try {
@@ -229,10 +361,11 @@ test('saved scanner configuration is parsed as data and explicit environment win
 
 test('runner keeps the executor data destinations fixed and revalidates complete provenance first', async () => {
   const runner = await readFile('scripts/run-operational-round.sh', 'utf8');
+  const dataValidator = await readFile('scripts/scanner-data-utils.py', 'utf8');
   const executor = await readFile('src/deterministic/executor.ts', 'utf8');
   assert.match(runner, /--full-hash/);
   assert.match(runner, /COVIL_RUN_REAL_SCANS=1/);
-  assert.match(runner, /daily\.cvd/);
+  assert.match(dataValidator, /daily\.cvd/);
   assert.match(executor, /request\.databaseDirectory, '\/db'/);
   assert.match(executor, /request\.certificateDirectory, '\/etc\/clamav\/certs'/);
   assert.match(executor, /'--unshare-all'/);

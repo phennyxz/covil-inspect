@@ -81,6 +81,21 @@ Os temporários criados pelo preparador agora são registrados no shell principa
 
 O arquivo `scanner-data.env` persiste os caminhos preparados para o diagnóstico e execução. Ele não é carregado via `source` ou `eval`, tem modo 0600 e aceita somente chaves conhecidas. `check-dependencies.sh` não altera nem atualiza dados; verifica instalação/configuração e proveniência por metadados. `run-operational-round.sh` verifica todos os hashes completos sob lock compartilhado e só então compila/executa a fixture operacional pelo executor HOM-003. Durante uma inspeção não há atualização de bases. Cache de evidências continua desativado. A saída do teste operacional mostra evidências normalizadas, nunca conteúdo submetido ou saída nativa.
 
+#### Corrigir configuração de dados preparada por revisões anteriores
+
+O contrato v1 sempre armazenou OSV-Scanner em `$COVIL_INSPECT_DATA_HOME/osv` (manifesto `metadata/osv-scanner.json`) e Retire.js em `$COVIL_INSPECT_DATA_HOME/retire` (manifesto `metadata/retirejs.json`). Uma revisão intermediária procurava diretórios derivados literalmente dos nomes `osv-scanner`/`retirejs`, deixando as variáveis de configuração ausentes e reportando as bases como indisponíveis. A correção centraliza o mapeamento e preserva o formato v1; não é necessário baixar novamente a base npm nem substituir o snapshot Retire.js íntegro.
+
+Para revalidar e persistir os caminhos corretos, execute como usuário comum, sem `--update`:
+
+```sh
+bash scripts/prepare-scanner-data.sh --apply osv-scanner
+bash scripts/prepare-scanner-data.sh --apply retirejs
+bash scripts/check-dependencies.sh
+bash scripts/run-operational-round.sh --verify-only osv-scanner retirejs
+```
+
+As preparações reutilizam os diretórios e manifestos existentes quando hashes e conteúdo passam; a primeira persiste `COVIL_OSV_DB`, a segunda `COVIL_RETIRE_DB`. Se a validação de hash falhar, o script informa o arquivo divergente, preserva o dado para análise e não o substitui. A reutilização de regras Semgrep também repete os controles positivos e negativos, mesmo quando o manifesto e hashes antigos são válidos.
+
 ### Namespaces e AppArmor
 
 Bubblewrap deve conseguir criar namespaces de usuário e rede. Em Xubuntu, inspecione `sysctl kernel.apparmor_restrict_unprivileged_userns`, `/proc/self/attr/current`, o estado do serviço AppArmor e eventos de auditoria do kernel. Ubuntu 24.04 pode restringir namespaces não privilegiados por AppArmor mesmo quando `kernel.unprivileged_userns_clone=1`. Antes de atribuir uma falha ao AppArmor, examine a justificativa do autodiagnóstico: `Resource temporarily unavailable`/`EAGAIN` indica provável esgotamento de tarefas por `RLIMIT_NPROC`; mensagens de permissão exigem correlação com perfil e auditoria. Não desative AppArmor nem relaxe sysctls globais. Se houver evidência de negação AppArmor, peça ao administrador revisão de política mínima e controlada; caso contrário investigue a causa indicada ou mantenha diagnóstico inconclusivo. Sem namespace funcional, os adaptadores externos devem permanecer `failed` e a HOM-003 não está operacionalmente homologada.

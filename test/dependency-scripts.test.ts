@@ -63,6 +63,7 @@ test('diagnostic reports absent tools and incomplete status without installing',
     assert.match(result.stdout, /YARA: ausente/);
     assert.match(result.stdout, /operacional: não testado/);
     assert.match(result.stdout, /Bubblewrap: namespace de teste criado/);
+    assert.doesNotMatch(result.stdout, /Gitleaks: proveniência das regras embutidas validada/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

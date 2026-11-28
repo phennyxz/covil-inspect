@@ -49,7 +49,8 @@ if (( update )) && [[ "$component" != all && "$component" != clamav && "$compone
 fi
 if (( update && ! apply )); then printf '%s\n' '--update exige também --apply para qualquer alteração.' >&2; exit 2; fi
 
-components=(clamav yara osv-scanner gitleaks retirejs semgrep)
+all_components=(clamav yara osv-scanner gitleaks retirejs semgrep)
+components=("${all_components[@]}")
 if [[ "$component" != all ]]; then components=("$component"); fi
 
 plan_component() {
@@ -69,7 +70,7 @@ for item in "${components[@]}"; do plan_component "$item"; done
 if (( ! apply )); then printf '%s\n' 'Plano apenas. Revise as origens e licenças; para aplicar, acrescente --apply.'; exit 0; fi
 if [[ "$component" == all ]]; then
   overall_status=0
-  for item in "${components[@]}"; do
+  for item in "${all_components[@]}"; do
     args=(--apply)
     if (( update )); then args+=(--update); fi
     args+=("$item")
@@ -106,7 +107,12 @@ flock -x 9
 # lock held, entries left by an interrupted earlier run are no longer active.
 find "$DATA_HOME/.staging" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 
-manifest_path() { printf '%s/metadata/%s.json' "$DATA_HOME" "$1"; }
+component_root() {
+  python3 "$SCRIPT_DIR/scanner-data-utils.py" contract --home "$DATA_HOME" --component "$1" --field root
+}
+manifest_path() {
+  python3 "$SCRIPT_DIR/scanner-data-utils.py" contract --home "$DATA_HOME" --component "$1" --field record
+}
 validate_existing() {
   local name=$1 root=$2 record
   record=$(manifest_path "$name")
@@ -175,7 +181,8 @@ make_empty_fixture() {
 }
 
 prepare_clamav() {
-  local target="$DATA_HOME/clamav" stage cert_source db_source cert count file fixture base_count
+  local target stage cert_source db_source cert count file fixture base_count
+  target=$(component_root clamav)
   if (( ! update )) && component_config_valid clamav; then printf '%s\n' 'ClamAV: base e proveniência já válidas; sem atualização.'; return; fi
   if (( ! update )) && [[ -e "$target" ]]; then printf '%s\n' 'ClamAV existente não passou na validação; use --update --apply para substituí-la após revisar.' >&2; return 1; fi
   version_is sigtool "$CLAMAV_VERSION"
@@ -219,7 +226,8 @@ prepare_clamav() {
 }
 
 prepare_yara() {
-  local target="$DATA_HOME/yara" stage repo fixture result
+  local target stage repo fixture result
+  target=$(component_root yara)
   if component_config_valid yara; then printf '%s\n' 'YARA: snapshot fixado e licença já válidos; sem novo download.'; return; fi
   [[ ! -e "$target" ]] || { printf '%s\n' 'Snapshot YARA existente não passou na validação; mova-o para backup antes de preparar novamente.' >&2; return 1; }
   version_is yara "$YARA_VERSION"
@@ -248,7 +256,8 @@ prepare_yara() {
 }
 
 prepare_osv() {
-  local target="$DATA_HOME/osv" stage fixture output
+  local target stage fixture output
+  target=$(component_root osv-scanner)
   if (( ! update )) && component_config_valid osv-scanner; then printf '%s\n' 'OSV-Scanner: cache offline com npm validado; sem atualização.'; return; fi
   if (( ! update )) && [[ -e "$target" ]]; then printf '%s\n' 'Cache OSV existente não passou na validação; use --update --apply para substituí-lo após revisar.' >&2; return 1; fi
   version_is osv-scanner "$OSV_VERSION"
@@ -278,7 +287,8 @@ EOF
 }
 
 prepare_retirejs() {
-  local target="$DATA_HOME/retire" stage fixture output
+  local target stage fixture output
+  target=$(component_root retirejs)
   if component_config_valid retirejs; then printf '%s\n' 'Retire.js: snapshot fixado e proveniência já válidos; sem novo download.'; return; fi
   [[ ! -e "$target" ]] || { printf '%s\n' 'Snapshot Retire.js existente não passou na validação; mova-o para backup antes de preparar novamente.' >&2; return 1; }
   command -v node >/dev/null 2>&1 || { printf '%s\n' 'Node.js ausente para validar Retire.js.' >&2; return 1; }
@@ -301,24 +311,14 @@ prepare_retirejs() {
 }
 
 prepare_semgrep() {
-  local target="$DATA_HOME/semgrep" stage fixture output local_repo_commit
+  local target stage local_repo_commit
+  target=$(component_root semgrep)
   if component_config_valid semgrep; then printf '%s\n' 'Semgrep: regras locais e licença já válidas; sem cópia/download.'; return; fi
   [[ ! -e "$target" ]] || { printf '%s\n' 'Regras Semgrep existentes não passaram na validação; mova-as para backup antes de preparar.' >&2; return 1; }
-  version_is semgrep "$SEMGREP_VERSION"
   new_stage semgrep stage
   install -m 0600 "$ROOT_DIR/rules/semgrep-hom003.yml" "$stage/semgrep-hom003.yml"
   install -m 0600 "$ROOT_DIR/rules/LICENSE-MIT.txt" "$stage/LICENSE-MIT.txt"
-  make_empty_fixture fixture
-  printf 'const unsafeValue = eval("1 + 1");\n' > "$fixture/positive-eval.js"
-  printf 'const build = new Function("return 1");\n' > "$fixture/positive-function.js"
-  printf 'const parsed = JSON.parse("{}")\n' > "$fixture/negative.js"
-  printf 'export function identity(value: string): string { return value; }\n' > "$fixture/negative.ts"
-  mkdir -m 0700 "$stage/semgrep-home"
-  output="$stage/validation.json"
-  HOME="$stage/semgrep-home" XDG_CONFIG_HOME="$stage/semgrep-home/.config" SEMGREP_SETTINGS_FILE="$stage/semgrep-home/settings.yml" semgrep scan --config="$stage/semgrep-hom003.yml" --metrics=off --disable-version-check --json "$fixture" > "$output"
-  python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-semgrep-result "$output"
-  rm -rf -- "$stage/semgrep-home"
-  rm -f -- "$output"
+  validate_semgrep_rules "$stage/semgrep-hom003.yml"
   chmod -R go-rwx "$stage"
   local_repo_commit=$(git -C "$ROOT_DIR" rev-parse HEAD)
   record_data semgrep "$stage" "COVIL Inspect repository rules/semgrep-hom003.yml@$local_repo_commit (local project source)" "$SEMGREP_VERSION" MIT
@@ -328,7 +328,8 @@ prepare_semgrep() {
 }
 
 prepare_gitleaks() {
-  local target="$DATA_HOME/gitleaks" stage
+  local target stage
+  target=$(component_root gitleaks)
   version_is gitleaks "$GITLEAKS_VERSION"
   if validate_existing gitleaks "$target"; then printf '%s\n' 'Gitleaks: regras embutidas e proveniência já registradas; sem aquisição.'; return; fi
   [[ ! -e "$target" ]] || { printf '%s\n' 'Proveniência Gitleaks inválida.' >&2; return 1; }
@@ -340,16 +341,27 @@ prepare_gitleaks() {
 }
 
 component_config_valid() {
-  local name=$1 root="$DATA_HOME/$1"
-  validate_existing "$name" "$root" || return 1
-  case "$name" in
-    clamav) [[ -s "$root/certs/clamav.crt" && ( -s "$root/db/main.cvd" || -s "$root/db/main.cld" ) && ( -s "$root/db/daily.cvd" || -s "$root/db/daily.cld" ) ]] ;;
-    yara) [[ -s "$root/rules.yar" ]] && python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-mit-license "$root/LICENSE" >/dev/null ;;
-    osv-scanner) python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-osv "$root" --ecosystem npm >/dev/null ;;
-    retirejs) python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-retire "$root/jsrepository.json" >/dev/null ;;
-    semgrep) [[ -s "$root/semgrep-hom003.yml" ]] && python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-mit-license "$root/LICENSE-MIT.txt" >/dev/null ;;
-    gitleaks) return 0 ;;
-  esac
+  local name=$1
+  python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-component --home "$DATA_HOME" --component "$name" --full-hash >/dev/null || return 1
+  if [[ "$name" == semgrep ]]; then
+    validate_semgrep_rules "$(component_root semgrep)/semgrep-hom003.yml"
+  fi
+}
+
+validate_semgrep_rules() {
+  local rules=$1 fixture targets output home
+  version_is semgrep "$SEMGREP_VERSION"
+  make_empty_fixture fixture
+  targets="$fixture/targets"
+  home="$fixture/home"
+  mkdir -m 0700 "$targets" "$home"
+  printf 'const unsafeValue = eval("1 + 1");\n' > "$targets/positive-eval.js"
+  printf 'const build = new Function("return 1");\n' > "$targets/positive-function.js"
+  printf 'const parsed = JSON.parse("{}")\n' > "$targets/negative.js"
+  printf 'export function identity(value: string): string { return value; }\n' > "$targets/negative.ts"
+  output="$fixture/validation.json"
+  HOME="$home" XDG_CONFIG_HOME="$home/.config" SEMGREP_SETTINGS_FILE="$home/settings.yml" semgrep scan --config="$rules" --metrics=off --disable-version-check --json "$targets" > "$output"
+  python3 "$SCRIPT_DIR/scanner-data-utils.py" validate-semgrep-result "$output"
 }
 
 persist_config() {
@@ -360,11 +372,11 @@ persist_config() {
   work_dirs+=("$temporary")
   {
     printf 'COVIL_INSPECT_DATA_HOME=%s\n' "$DATA_HOME"
-    if component_config_valid clamav; then printf 'COVIL_CLAMAV_DB=%s/clamav/db\n' "$DATA_HOME"; printf 'COVIL_CLAMAV_CERTS=%s/clamav/certs\n' "$DATA_HOME"; fi
-    if component_config_valid yara; then printf 'COVIL_YARA_RULES=%s/yara/rules.yar\nCOVIL_YARA_RULES_LICENSE=MIT\n' "$DATA_HOME"; fi
-    if component_config_valid osv-scanner; then printf 'COVIL_OSV_DB=%s/osv\n' "$DATA_HOME"; fi
-    if component_config_valid retirejs; then printf 'COVIL_RETIRE_DB=%s/retire/jsrepository.json\n' "$DATA_HOME"; fi
-    if component_config_valid semgrep; then printf 'COVIL_SEMGREP_RULES=%s/semgrep/semgrep-hom003.yml\nCOVIL_SEMGREP_RULES_LICENSE=MIT\n' "$DATA_HOME"; fi
+    for item in "${all_components[@]}"; do
+      if component_config_valid "$item"; then
+        python3 "$SCRIPT_DIR/scanner-data-utils.py" contract --home "$DATA_HOME" --component "$item" --field config
+      fi
+    done
   } > "$temporary"
   chmod 0600 "$temporary"
   mv -f -- "$temporary" "$CONFIG_FILE"

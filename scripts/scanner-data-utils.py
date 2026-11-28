@@ -17,6 +17,45 @@ MAX_YARA_FILES = 20_000
 MAX_YARA_BYTES = 512 * 1024 * 1024
 MAX_YARA_INCLUDE_DEPTH = 32
 
+# Canonical mapping shared by preparation, diagnostics, and the operational runner.
+COMPONENTS = {
+    "clamav": {
+        "directory": "clamav", "manifest": "clamav.json",
+        "config": {"COVIL_CLAMAV_DB": "clamav/db", "COVIL_CLAMAV_CERTS": "clamav/certs"},
+    },
+    "yara": {
+        "directory": "yara", "manifest": "yara.json",
+        "config": {"COVIL_YARA_RULES": "yara/rules.yar", "COVIL_YARA_RULES_LICENSE": "MIT"},
+    },
+    "osv-scanner": {
+        "directory": "osv", "manifest": "osv-scanner.json",
+        "config": {"COVIL_OSV_DB": "osv"},
+    },
+    "gitleaks": {"directory": "gitleaks", "manifest": "gitleaks.json", "config": {}},
+    "retirejs": {
+        "directory": "retire", "manifest": "retirejs.json",
+        "config": {"COVIL_RETIRE_DB": "retire/jsrepository.json"},
+    },
+    "semgrep": {
+        "directory": "semgrep", "manifest": "semgrep.json",
+        "config": {"COVIL_SEMGREP_RULES": "semgrep/semgrep-hom003.yml", "COVIL_SEMGREP_RULES_LICENSE": "MIT"},
+    },
+}
+
+
+def component_contract(data_home: Path, component: str) -> dict[str, object]:
+    spec = COMPONENTS.get(component)
+    if spec is None:
+        raise ValueError(f"componente desconhecido: {component}")
+    home = data_home.resolve()
+    root = home / str(spec["directory"])
+    record = home / "metadata" / str(spec["manifest"])
+    config = {
+        key: str(home / value) if key.endswith(("_DB", "_CERTS", "_RULES")) else value
+        for key, value in dict(spec["config"]).items()
+    }
+    return {"component": component, "root": str(root), "record": str(record), "config": config}
+
 
 def digest(path: Path) -> str:
     sha = hashlib.sha256()
@@ -230,6 +269,32 @@ def validate_osv_result(path: Path) -> None:
     raise ValueError("OSV não reconheceu pacotes do package-lock npm de validação")
 
 
+def validate_component(data_home: Path, component: str, full_hash: bool) -> None:
+    paths = component_contract(data_home, component)
+    root = Path(str(paths["root"]))
+    record = Path(str(paths["record"]))
+    verify_record(root, record, component, full_hash)
+    if component == "clamav":
+        if not (root / "certs/clamav.crt").is_file():
+            raise ValueError("certificado ClamAV clamav.crt ausente")
+        if not any((root / "db" / name).is_file() for name in ("main.cvd", "main.cld")):
+            raise ValueError("base main ClamAV ausente")
+        if not any((root / "db" / name).is_file() for name in ("daily.cvd", "daily.cld")):
+            raise ValueError("base daily ClamAV ausente")
+    elif component == "yara":
+        if not (root / "rules.yar").is_file() or (root / "rules.yar").stat().st_size == 0:
+            raise ValueError("arquivo de regras YARA vazio/ausente")
+        validate_mit_license(root / "LICENSE")
+    elif component == "osv-scanner":
+        validate_osv(root, {"npm"})
+    elif component == "retirejs":
+        validate_retire(root / "jsrepository.json")
+    elif component == "semgrep":
+        if not (root / "semgrep-hom003.yml").is_file() or (root / "semgrep-hom003.yml").stat().st_size == 0:
+            raise ValueError("arquivo local de regras Semgrep vazio/ausente")
+        validate_mit_license(root / "LICENSE-MIT.txt")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -256,6 +321,18 @@ def main() -> int:
     semgrep.add_argument("path", type=Path)
     osv_result = sub.add_parser("validate-osv-result")
     osv_result.add_argument("path", type=Path)
+    contract = sub.add_parser("contract")
+    contract.add_argument("--home", type=Path, required=True)
+    contract.add_argument("--component", choices=sorted(COMPONENTS), required=True)
+    contract.add_argument("--field", choices=("root", "record", "config", "json"), default="json")
+    validate = sub.add_parser("validate-component")
+    validate.add_argument("--home", type=Path, required=True)
+    validate.add_argument("--component", choices=sorted(COMPONENTS), required=True)
+    validate.add_argument("--full-hash", action="store_true")
+    validate.add_argument("--check-config", action="store_true")
+    config_check = sub.add_parser("check-contract-config")
+    config_check.add_argument("--home", type=Path, required=True)
+    config_check.add_argument("--component", choices=sorted(COMPONENTS), required=True)
     yara = sub.add_parser("bundle-yara")
     yara.add_argument("--source", type=Path, required=True)
     yara.add_argument("--output", type=Path, required=True)
@@ -278,6 +355,31 @@ def main() -> int:
             validate_semgrep_result(args.path)
         elif args.command == "validate-osv-result":
             validate_osv_result(args.path)
+        elif args.command == "contract":
+            paths = component_contract(args.home, args.component)
+            if args.field in {"root", "record"}:
+                print(paths[args.field])
+            elif args.field == "config":
+                for key, value in dict(paths["config"]).items():
+                    print(f"{key}={value}")
+            else:
+                print(json.dumps(paths, sort_keys=True))
+        elif args.command == "validate-component":
+            paths = component_contract(args.home, args.component)
+            if args.check_config:
+                if os.environ.get("COVIL_INSPECT_DATA_HOME") != str(args.home.resolve()):
+                    raise ValueError("COVIL_INSPECT_DATA_HOME diverge do diretório contratado")
+                for key, expected in dict(paths["config"]).items():
+                    if os.environ.get(key) != expected:
+                        raise ValueError(f"configuração {key} diverge do caminho contratual")
+            validate_component(args.home, args.component, args.full_hash)
+        elif args.command == "check-contract-config":
+            paths = component_contract(args.home, args.component)
+            if os.environ.get("COVIL_INSPECT_DATA_HOME") != str(args.home.resolve()):
+                raise ValueError("COVIL_INSPECT_DATA_HOME diverge do diretório contratado")
+            for key, expected in dict(paths["config"]).items():
+                if os.environ.get(key) != expected:
+                    raise ValueError(f"configuração {key} diverge do caminho contratual")
         else:
             bundle_yara(args.source, args.output, args.manifest)
     except (OSError, ValueError, BadZipFile, json.JSONDecodeError) as error:
