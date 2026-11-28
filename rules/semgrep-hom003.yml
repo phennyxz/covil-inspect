@@ -1,0 +1,24 @@
+rules:
+  - id: covil.javascript.dynamic-eval-indicator
+    languages:
+      - javascript
+      - typescript
+    message: Dynamic eval call; inspect data flow and runtime context.
+    severity: WARNING
+    metadata:
+      category: security
+      confidence: LOW
+      covil_evidence_kind: dynamic-code-indicator
+    pattern: eval(...)
+
+  - id: covil.javascript.function-constructor-indicator
+    languages:
+      - javascript
+      - typescript
+    message: Function constructor call; inspect data flow and runtime context.
+    severity: WARNING
+    metadata:
+      category: security
+      confidence: LOW
+      covil_evidence_kind: dynamic-code-indicator
+    pattern: new Function(...)
