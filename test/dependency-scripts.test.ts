@@ -131,7 +131,8 @@ test('Semgrep Python lock pins the full PyPI wheel set and installer is offline/
   assert.match(installer, /\/usr\/bin\/semgrep/);
   assert.match(installer, /chown -R root:root/);
   assert.match(installer, /chmod -R go-w/);
-  assert.match(installer, /\|\| semgrep_protected;/);
+  assert.match(installer, /\|\| semgrep_installed_compatible;/);
+  assert.match(installer, /semgrep_protected \|\| \[\[ -n "\$\(dpkg_owner "\$semgrep_wrapper" \|\| true\)" \]\]/);
   assert.match(installer, /Execute como usuário comum; o instalador solicita sudo somente para a etapa offline/);
   assert.doesNotMatch(installer, /break-system-packages/);
 });

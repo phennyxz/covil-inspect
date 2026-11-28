@@ -202,6 +202,10 @@ semgrep_protected() {
   [[ "$wrapper_owner" == 0 ]] && (( (wrapper_permissions & 0022) == 0 )) && semgrep_target_protected
 }
 
+semgrep_installed_compatible() {
+  semgrep_protected || [[ -n "$(dpkg_owner "$semgrep_wrapper" || true)" ]]
+}
+
 semgrep_install_as_root() {
   local wheel_dir=$1 target=$semgrep_target wrapper_tmp docs
   [[ $(id -u) -eq 0 ]] || { printf '%s\n' 'Instalação final do Semgrep requer root.' >&2; return 1; }
@@ -242,7 +246,7 @@ semgrep_install_as_root() {
 }
 
 if is_compatible "$tool"; then
-  if [[ "$tool" != semgrep ]] || semgrep_protected; then
+  if [[ "$tool" != semgrep ]] || semgrep_installed_compatible; then
     printf '%s já está instalado na versão compatível %s; nenhuma alteração necessária.\n' "$tool" "$expected"
     exit 0
   fi

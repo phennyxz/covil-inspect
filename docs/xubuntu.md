@@ -106,7 +106,7 @@ O perfil AppArmor é uma evidência de confinamento, mas não basta sozinho para
 | OSV-Scanner | 2.7.1 | Apache-2.0 | Modo `--offline` usa cache baixado previamente e não solicita atualização durante a inspeção. Atualização é operação separada, auditável e externa ao Inspect. |
 | Gitleaks | 8.30.1 | MIT | Regras compiladas no binário; saída de segredos é descartada/sanitizada. Sem base remota. |
 | Retire.js | 6.1.2 | Apache-2.0 | Dependência travada em `package-lock.json`; exige `jsrepository.json` local. A licença/frescor do repositório é separada e deve ser verificada. |
-| Semgrep CE | 1.187.0 | LGPL-2.1 | `rules/semgrep-hom003.yml` contém dois indicadores locais de chamadas `eval`/construtor `Function`, sob `rules/LICENSE-MIT.txt`; baixa confiança e revisão contextual obrigatória. Sem regras remotas. |
+| Semgrep CE | 1.187.0 | LGPL-2.1-or-later (metadados PyPI) | `rules/semgrep-hom003.yml` contém dois indicadores locais de chamadas `eval`/construtor `Function`, sob `rules/LICENSE-MIT.txt`; baixa confiança e revisão contextual obrigatória. Sem regras remotas. |
 | Isolamento | bubblewrap + prlimit | Ferramentas do sistema | Requer Linux com namespaces permitidos pelo kernel/política local; `/usr/bin/bwrap` e `/usr/bin/prlimit`. `self-test-environment.sh` verifica os namespaces, mounts, rede e limites do perfil do executor sem instalar/configurar o host. |
 
 Versões são estáticas para reprodução. Atualizações de ferramentas, engines, bases ou regras requerem alteração versionada e testes de compatibilidade; não usar referência `latest`. As fontes de instalação e atualizações devem ser oficiais, com assinatura/checksum verificável quando disponível. O plano APT não altera configuração de repositório.
