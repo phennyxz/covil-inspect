@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -21,6 +21,7 @@ test('scanner data preparation defaults to a no-write plan and requires explicit
     assert.equal(plan.status, 0, `${plan.stdout}\n${plan.stderr}`);
     assert.match(plan.stdout, /Plano apenas/);
     assert.match(plan.stdout, /--download-offline-databases/);
+    assert.match(plan.stdout, /scan source --offline-vulnerabilities --download-offline-databases/);
     assert.match(plan.stdout, /Gitleaks .*sem aquisição/);
     await assert.rejects(readFile(dataHome), { code: 'ENOENT' });
 
@@ -35,6 +36,78 @@ test('scanner data preparation defaults to a no-write plan and requires explicit
     assert.equal(invalidUpdate.status, 2);
     await assert.rejects(readFile(dataHome), { code: 'ENOENT' });
   } finally { await rm(parent, { recursive: true, force: true }); }
+});
+
+test('ClamAV preparer validates FreshClam config, diagnoses failure classes, and cleans tracked stages and fixtures', { skip: process.getuid?.() === 0 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'covil-clam-prep-'));
+  const mockBin = join(root, 'bin'), certSource = join(root, 'cert-source');
+  await mkdir(mockBin); await mkdir(certSource);
+  await writeFile(join(certSource, 'clamav.crt'), 'mock certificate fixture\n');
+  const writeExecutable = async (name: string, source: string) => {
+    const path = join(mockBin, name); await writeFile(path, source); await chmod(path, 0o755);
+  };
+  await writeExecutable('freshclam', [
+    '#!/bin/bash', 'set -eu', 'args=" $* "',
+    'if [[ "$args" == *"--config-file="* && "$args" == *"--version"* && -n "${MOCK_FRESHCLAM_PREFLIGHT_ERROR:-}" ]]; then printf "%s\\n" "$MOCK_FRESHCLAM_PREFLIGHT_ERROR" >&2; exit 2; fi',
+    'if [[ "$args" == *"--config-file="* && "$args" == *"--stdout"* && -n "${MOCK_FRESHCLAM_UPDATE_ERROR:-}" ]]; then printf "%s\\n" "$MOCK_FRESHCLAM_UPDATE_ERROR" >&2; exit 2; fi',
+    'if [[ "$args" == *"--version"* ]]; then printf "ClamAV 1.5.4\\n"; exit 0; fi',
+    'config=', 'for arg in "$@"; do case "$arg" in --config-file=*) config=${arg#*=};; esac; done',
+    'grep -q "^DatabaseDirectory " "$config"', 'grep -q "^CVDCertsDirectory " "$config"',
+    'database=$(sed -n "s/^DatabaseDirectory //p" "$config")',
+    ': > "$database/main.cvd"', ': > "$database/daily.cvd"', 'printf "mock update complete\\n"',
+  ].join('\n'));
+  await writeExecutable('sigtool', '#!/bin/bash\nprintf "ClamAV 1.5.4\\n"\nexit 0\n');
+  await writeExecutable('clamscan', [
+    '#!/bin/bash', 'if [[ "${1:-}" == --version ]]; then printf "ClamAV 1.5.4\\n"; exit 0; fi',
+    'if [[ -n "${MOCK_CLAMSCAN_FAIL:-}" ]]; then printf "mock scanner failure\\n" >&2; exit 2; fi', 'exit 0',
+  ].join('\n'));
+  await writeExecutable('openssl', '#!/bin/bash\nexit 0\n');
+  try {
+    const run = (home: string, extra: Record<string, string> = {}) => spawnSync('/bin/bash', ['scripts/prepare-scanner-data.sh', '--apply', 'clamav'], {
+      encoding: 'utf8', timeout: 15_000,
+      env: { ...process.env, HOME: home, PATH: `${mockBin}:${process.env.PATH}`, COVIL_INSPECT_DATA_HOME: join(home, 'data'), COVIL_CLAMAV_CERTS_SOURCE: certSource, ...extra },
+    });
+    const successHome = join(root, 'success-home'); await mkdir(successHome);
+    await mkdir(join(successHome, 'data', '.staging', 'clamav.stale'), { recursive: true });
+    await writeFile(join(successHome, 'data', '.staging', 'clamav.stale', 'old-partial'), 'stale');
+    const success = run(successHome);
+    assert.equal(success.status, 0, `${success.stdout}\n${success.stderr}`);
+    const staging = join(successHome, 'data', '.staging');
+    assert.deepEqual(await readdir(staging), []);
+    assert.deepEqual(await readdir(join(successHome, 'data', 'clamav', 'db')), ['daily.cvd', 'main.cvd']);
+
+    for (const [label, error, expected] of [
+      ['parse', 'ERROR: Parse error at config: Unknown option BrokenDirective', /configuração FreshClam/],
+      ['open', "ERROR: Can't open/parse the config file", /abertura da configuração/],
+      ['permission', 'ERROR: Permission denied opening config file', /permissões\/acesso/],
+    ] as const) {
+      const failedHome = join(root, `failed-${label}`); await mkdir(failedHome);
+      const failed = run(failedHome, { MOCK_FRESHCLAM_PREFLIGHT_ERROR: error });
+      assert.notEqual(failed.status, 0);
+      assert.match(failed.stdout + failed.stderr, expected);
+      assert.match(failed.stdout + failed.stderr, /UID efetivo=.*dono:modo config=/);
+      assert.deepEqual(await readdir(join(failedHome, 'data', '.staging')), []);
+      await assert.rejects(readFile(join(failedHome, 'data', 'metadata', 'clamav.json')), { code: 'ENOENT' });
+    }
+
+    for (const [label, error, expected] of [
+      ['certificate', 'ERROR: CVD signature certificate verification failed', /certificado ou assinatura/],
+      ['download', 'ERROR: download connection timed out', /download\/rede/],
+    ] as const) {
+      const failedHome = join(root, `failed-${label}-update`); await mkdir(failedHome);
+      const failed = run(failedHome, { MOCK_FRESHCLAM_UPDATE_ERROR: error });
+      assert.notEqual(failed.status, 0);
+      assert.match(failed.stdout + failed.stderr, expected);
+      assert.deepEqual(await readdir(join(failedHome, 'data', '.staging')), []);
+      await assert.rejects(readFile(join(failedHome, 'data', 'metadata', 'clamav.json')), { code: 'ENOENT' });
+    }
+
+    const scanFailureHome = join(root, 'failed-scan-home'); await mkdir(scanFailureHome);
+    const scanFailure = run(scanFailureHome, { MOCK_CLAMSCAN_FAIL: '1' });
+    assert.notEqual(scanFailure.status, 0);
+    assert.deepEqual(await readdir(join(scanFailureHome, 'data', '.staging')), []);
+    await assert.rejects(readFile(join(scanFailureHome, 'data', 'metadata', 'clamav.json')), { code: 'ENOENT' });
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test('YARA snapshot bundle expands includes and rejects traversal and cycles', async () => {
@@ -130,4 +203,10 @@ test('runner keeps the executor data destinations fixed and revalidates complete
   assert.match(executor, /request\.databaseDirectory, '\/db'/);
   assert.match(executor, /request\.certificateDirectory, '\/etc\/clamav\/certs'/);
   assert.match(executor, /'--unshare-all'/);
+  const preparer = await readFile('scripts/prepare-scanner-data.sh', 'utf8');
+  assert.match(preparer, /osv-scanner scan source --offline-vulnerabilities --download-offline-databases/);
+  assert.match(preparer, /osv-scanner scan source --offline --offline-vulnerabilities --format=json/);
+  assert.match(preparer, /freshclam --config-file="\$conf" --version/);
+  assert.match(preparer, /CVDCertsDirectory \$stage\/certs/);
+  assert.doesNotMatch(preparer, /stage=\$\(new_stage|fixture=\$\(make_empty_fixture/);
 });
