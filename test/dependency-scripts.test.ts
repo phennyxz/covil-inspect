@@ -81,6 +81,69 @@ test('new tool install plans never invoke an installer and reject unsupported ap
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test('OSV and Gitleaks plans prefer fixed APT versions and otherwise show official release fallback without downloads', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-release-plan-'));
+  try {
+    const marker = join(dir, 'side-effect');
+    await writeFile(join(dir, 'apt-cache'), '#!/bin/sh\ncase "$2" in osv-scanner) v=0;; gitleaks) v=8.16.0-1ubuntu0.24.04.3;; esac\nprintf "  Candidate: %s\\n" "$v"\n', { mode: 0o755 });
+    await writeFile(join(dir, 'apt-get'), `#!/bin/sh\nprintf apt > '${marker}'\n`, { mode: 0o755 });
+    await writeFile(join(dir, 'curl'), `#!/bin/sh\nprintf download > '${marker}'\n`, { mode: 0o755 });
+    for (const [tool, expectedRelease] of ([
+      ['osv-scanner', 'google/osv-scanner/releases/tag/v2.7.1'],
+      ['gitleaks', 'gitleaks/gitleaks/releases/tag/v8.30.1'],
+    ] as const)) {
+      const result = spawnSync('/bin/bash', ['scripts/install-dependencies.sh', tool], {
+        encoding: 'utf8', env: { PATH: `${dir}:/usr/bin:/bin` },
+      });
+      assert.equal(result.status, 0, `${tool}: ${result.stdout}\n${result.stderr}`);
+      assert.ok(result.stdout.includes(expectedRelease) || result.stdout.includes('já está instalado'));
+      assert.match(result.stdout, /Candidato APT incompatível|versão compatível/);
+      await assert.rejects(readFile(marker), { code: 'ENOENT' });
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('Semgrep Python lock pins the full PyPI wheel set and installer is offline/root-protected', async () => {
+  const record = JSON.parse(await readFile('requirements/semgrep-py312-linux-x86_64.lock.json', 'utf8')) as {
+    schema: string; target: { python: string; platform: string }; packages: Array<{ name: string; version: string; filename: string; sha256: string; url: string; license: string }>;
+  };
+  const lock = await readFile('requirements/semgrep-py312-linux-x86_64.lock', 'utf8');
+  const installer = await readFile('scripts/install-dependencies.sh', 'utf8');
+  const helper = await readFile('scripts/semgrep-wheelhouse.py', 'utf8');
+  assert.equal(record.schema, 'covil-semgrep-wheel-lock-v1');
+  assert.deepEqual(record.target, { python: '3.12', platform: 'linux-x86_64', distribution: 'Ubuntu 24.04' });
+  assert.equal(record.packages.length, 67);
+  assert.equal(record.packages.find(item => item.name === 'semgrep')?.version, '1.187.0');
+  assert.equal(new Set(record.packages.map(item => item.name)).size, record.packages.length);
+  for (const item of record.packages) {
+    assert.match(item.sha256, /^[a-f0-9]{64}$/);
+    assert.match(item.url, /^https:\/\/files\.pythonhosted\.org\//);
+    assert.ok(item.license.length > 0);
+    const lockLines = lock.split('\n');
+    const lockIndex = lockLines.indexOf(`${item.name}==${item.version} \\`);
+    assert.ok(lockIndex >= 0, `${item.name} is missing from the requirements lock`);
+    assert.equal(lockLines[lockIndex + 1], `    --hash=sha256:${item.sha256}`);
+  }
+  assert.match(helper, /https:\/\/pypi\.org\/pypi\/\{name\}\/\{version\}\/json/);
+  assert.match(helper, /digests.*sha256/s);
+  assert.match(installer, /--no-index --no-deps --require-hashes/);
+  assert.match(installer, /\/usr\/lib\/covil-inspect\/semgrep-1\.187\.0/);
+  assert.match(installer, /\/usr\/bin\/semgrep/);
+  assert.match(installer, /chown -R root:root/);
+  assert.match(installer, /chmod -R go-w/);
+  assert.match(installer, /\|\| semgrep_protected;/);
+  assert.match(installer, /Execute como usuário comum; o instalador solicita sudo somente para a etapa offline/);
+  assert.doesNotMatch(installer, /break-system-packages/);
+});
+
+test('Semgrep default plan does not download wheels or create a virtual environment', () => {
+  const result = spawnSync('/bin/bash', ['scripts/install-dependencies.sh', 'semgrep'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stdout, /Plano apenas/);
+  assert.match(result.stdout, /67 wheels/);
+  assert.doesNotMatch(result.stdout, /Downloading|Installing collected|Criando venv/);
+});
+
 test('Linux environment self-test emits per-check results and exits with its summary', () => {
   const result = spawnSync('/bin/bash', ['scripts/self-test-environment.sh'], { encoding: 'utf8', timeout: 45_000, maxBuffer: 1024 * 1024 });
   assert.ok([0, 1, 2].includes(result.status ?? -1), `${result.stdout}\n${result.stderr}`);

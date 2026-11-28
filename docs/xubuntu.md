@@ -12,33 +12,41 @@ O diagnóstico é somente leitura. Ele mostra distribuição/arquitetura, dispon
 
 Variáveis locais opcionais: `COVIL_YARA_RULES`, `COVIL_OSV_DB` (raiz do cache offline OSV), `COVIL_RETIRE_DB` (arquivo `jsrepository.json`) e `COVIL_SEMGREP_RULES` (arquivo YAML local). O script não imprime os caminhos completos nem lê conteúdo sensível das regras; registra apenas a condição legível/inacessível. Gitleaks usa regras embutidas no executável.
 
-`install-dependencies.sh` detecta Ubuntu/Xubuntu e apresenta plano sem alteração por padrão. `--apply` é obrigatório. APT só prossegue se o candidato corresponder à versão fixada no adaptador, usa os repositórios e validação de assinaturas já configurados, e pode exigir privilégios administrativos. Não atualiza índices, bases, certificados, regras, PATH nem serviços silenciosamente. OSV-Scanner e Gitleaks só são instaláveis pelo script quando os repositórios APT locais oferecem exatamente as versões suportadas; caso contrário, ele recusa sem baixar binários. Retire.js é dependência npm do projeto em versão exata; `--apply retirejs` executa `npm ci --ignore-scripts` no checkout. Semgrep CE não tem instalador automático implementado: exige artefato oficial verificado e ambiente Python isolado preparado pelo administrador. Para o núcleo TypeScript, use a versão de Node compatível com `package.json` e `npm ci` conforme o procedimento controlado do checkout.
+`install-dependencies.sh` detecta Ubuntu/Xubuntu e apresenta plano sem alteração por padrão. `--apply` é obrigatório. APT tem prioridade quando o candidato corresponde à versão fixada; usa os repositórios e validação de assinaturas já configurados. OSV-Scanner 2.7.1 e Gitleaks 8.30.1 usam a release oficial do GitHub quando o candidato APT é ausente/incompatível. O instalador recusa substituir executável gerenciado pelo APT. Retire.js é dependência npm do projeto em versão exata; `--apply retirejs` executa `npm ci --ignore-scripts` no checkout. Semgrep CE 1.187.0 usa lock Python por hashes PyPI, baixa wheels como usuário comum e instala offline em venv root-owned; veja o procedimento abaixo. Nenhuma instalação é feita sem `--apply`.
+
+#### Semgrep CE 1.187.0
+
+O lock compatível com Xubuntu 24.04 x86_64 e Python 3.12 está em `requirements/semgrep-py312-linux-x86_64.lock`; o registro JSON associado contém os nomes dos wheels, hashes SHA-256, URLs PyPI e licenças declaradas. A criação do lock consultou `https://pypi.org/pypi/<nome>/<versão>/json`; `semgrep-wheelhouse.py` repete a validação oficial antes do download. As 67 dependências transitivas estão fixadas. Não é um lock multiplataforma.
+
+Por padrão, o instalador apenas mostra o plano:
+
+```sh
+bash scripts/install-dependencies.sh semgrep
+```
+
+Com autorização explícita, executar como usuário comum. Ele baixa os wheels para diretório temporário privado, compara cada arquivo com os hashes do lock e valida o SHA publicado no PyPI. Depois, solicita privilégio administrativo somente para criar `/usr/lib/covil-inspect/semgrep-1.187.0`, instalar com `--no-index --no-deps --require-hashes` e publicar wrapper root-owned `/usr/bin/semgrep`. O diretório e o wrapper não podem ser graváveis por usuários comuns. A pasta temporária dos wheels é removida ao terminar. Para reutilizar wheelhouse pré-baixado pelo operador, use `COVIL_SEMGREP_WHEELHOUSE=/caminho/wheels bash scripts/install-dependencies.sh --apply semgrep`; o instalador valida novamente os hashes locais e os metadados PyPI antes da instalação.
+
+O procedimento não instala bibliotecas no Python global, não usa `--break-system-packages` e não baixa durante a etapa privilegiada. Um `semgrep` já funcional na versão fixada é preservado; caminhos root-owned incompatíveis e executáveis gerenciados pelo APT são tratados como conflito e não substituídos. Repetir a instalação compatível é no-op. Para verificar/baixar antes de instalar, como usuário comum: `python3 scripts/semgrep-wheelhouse.py download --wheelhouse /caminho/wheels`; para validar localmente: `python3 scripts/semgrep-wheelhouse.py verify --wheelhouse /caminho/wheels --pypi`.
 
 ### Instalação assistida e preparação auditável de dados
 
 No Xubuntu de homologação, registre primeiro `cat /etc/os-release`, `uname -m`, `node --version`, `npm --version`, `bwrap --version` e execute `bash scripts/check-dependencies.sh`. Instale os pacotes de sistema somente após revisão do operador e confirmação de que o candidato corresponde às versões acima. Neste host de desenvolvimento (Ubuntu 24.04 x86_64), APT não oferece OSV-Scanner nem a versão fixada do Gitleaks; o candidato Gitleaks observado é 8.16.0, portanto incompatível. Não use esse candidato.
 
-Para OSV-Scanner 2.7.1 e Gitleaks 8.30.1, prefira `scripts/install-dependencies.sh`; ele só usa o pacote APT quando a versão exata está no repositório local. Se não estiver, o procedimento manual abaixo usa ativos oficiais e arquivo de checksums da mesma release. Execute somente após autorização explícita, valide arquitetura (x86_64/amd64) e registre o hash final. Não use `latest`, `curl | sh` ou checksum de terceiros.
+Para OSV-Scanner 2.7.1 e Gitleaks 8.30.1, use o fluxo assistido integrado. Sem `--apply`, o comando apenas apresenta o plano; com autorização, o script prioriza APT somente quando o candidato corresponde à versão fixada. Caso contrário, baixa o ativo e o arquivo oficial de checksums da release do GitHub como usuário comum, valida SHA-256 e só então solicita privilégio para instalar em `/usr/bin`. Binário já compatível é preservado; executável gerenciado pelo APT não é substituído. Não use `latest`, `curl | sh` ou checksum de terceiros.
 
-Exemplo de aquisição/verificação como usuário comum em diretório temporário privado (instalação administrativa vem depois da verificação):
+Apresente e revise os planos:
 
 ```sh
-umask 077
-tmp=$(mktemp -d)
-cd "$tmp"
-curl --fail --location --proto '=https' --tlsv1.2 -O https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64
-curl --fail --location --proto '=https' --tlsv1.2 -O https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_SHA256SUMS
-grep ' osv-scanner_linux_amd64$' osv-scanner_SHA256SUMS | sha256sum --check
-curl --fail --location --proto '=https' --tlsv1.2 -O https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-curl --fail --location --proto '=https' --tlsv1.2 -O https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_checksums.txt
-grep ' gitleaks_8.30.1_linux_x64.tar.gz$' gitleaks_8.30.1_checksums.txt | sha256sum --check
-tar -xzf gitleaks_8.30.1_linux_x64.tar.gz gitleaks
-sha256sum osv-scanner_linux_amd64 gitleaks
+bash scripts/install-dependencies.sh osv-scanner
+bash scripts/install-dependencies.sh gitleaks
+# Após revisar o plano e autorizar cada alteração:
+bash scripts/install-dependencies.sh --apply osv-scanner
+bash scripts/install-dependencies.sh --apply gitleaks
 ```
 
-Depois de validar o relatório de checksums upstream, um administrador autorizado pode instalar os dois binários em `/usr/bin` com `sudo install -o root -g root -m 0755 <binário-verificado> /usr/bin/<nome>`, então comparar `--version`/`version` e registrar hash, origem e release. A repetição substitui o binário com a mesma versão e não muda repositórios ou serviços. Remoção: `sudo rm /usr/bin/osv-scanner /usr/bin/gitleaks`, após verificar que não são compartilhados. A instalação automática de release binária pelo script do Inspect não está implementada; ele continua preferindo APT validado.
+Para remover ferramentas APT, use o gerenciador de pacotes. Para binários instalados pelo fallback, confirme primeiro `dpkg -S /usr/bin/osv-scanner /usr/bin/gitleaks`; remova manualmente apenas os que não forem gerenciados e não forem compartilhados. O instalador não remove ferramentas.
 
-Instale Semgrep CE 1.187.0 em ambiente Python isolado, sem login, regras remotas ou telemetria; o executável fixo precisa estar acessível em `/usr/bin/semgrep` e dependências/runtime sob `/usr`, único prefixo de sistema montado no sandbox. O administrador pode preparar venv em `/usr/lib/covil-inspect/semgrep-1.187.0`, com wheelhouse, lock e hashes registrados, e wrapper controlado em `/usr/bin/semgrep`. A licença LGPL-2.1 do mecanismo não licencia automaticamente as regras; não use regras remotas ou upstream sem análise jurídica. O Inspect exige YAML local e licença declarada. Para Retire.js, use `repository/jsrepository-v5.json` no commit oficial `da66c52a5a5a60f949d19adc04c0bd8ea38a24b9` (snapshot consultado em 2026-11-27), valide commit e hash do arquivo, registre data/origem/licença aplicável aos dados e configure `COVIL_RETIRE_DB`. Não atualize bases durante a inspeção.
+Semgrep CE 1.187.0 é instalado pelo fluxo acima em ambiente Python isolado, sem login, regras remotas ou telemetria; `/usr/bin/semgrep` e o runtime sob `/usr` ficam acessíveis ao sandbox. A licença LGPL-2.1 do mecanismo não licencia automaticamente as regras; não use regras remotas ou upstream sem análise jurídica. O Inspect exige YAML local e licença declarada. Para Retire.js, use `repository/jsrepository-v5.json` no commit oficial `da66c52a5a5a60f949d19adc04c0bd8ea38a24b9` (snapshot consultado em 2026-11-27), valide commit e hash do arquivo, registre data/origem/licença aplicável aos dados e configure `COVIL_RETIRE_DB`. Não atualize bases durante a inspeção.
 
 ClamAV usa `freshclam` oficial para preparar `/var/lib/clamav`; executar atualização requer autorização explícita e pode exigir conta administrativa. Verifique certificados de sistema legíveis em `/etc/clamav/certs`, versões, datas e hashes das bases `.cvd`/`.cld`. Não desabilite validação TLS nem inicie/alterne serviços automaticamente. YARA usa inicialmente ReversingLabs YARA Rules sob MIT. Snapshot registrado: commit `e0a0be54aa1e11ccfd6854e4f19e9476f328fd84`; verifique o SHA após obter o repositório por HTTPS e registre o hash SHA-256 do arquivo de regras efetivamente configurado. O commit upstream não está assinado/verificado pelo GitHub, então a origem HTTPS, o SHA fixado, a licença e o hash do arquivo devem constar no registro de homologação. Valide compatibilidade com YARA 4.5.0 antes de apontar `COVIL_YARA_RULES`. O executor aceita arquivo único, então selecione/consolide módulos e includes e verifique-os antes da rodada.
 
