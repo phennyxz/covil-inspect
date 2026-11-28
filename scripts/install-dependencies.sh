@@ -58,7 +58,7 @@ binary_for() {
 }
 
 version_output() {
-  local binary
+  local binary probe_home output
   binary=$(binary_for "$1")
   [[ -x "$binary" ]] || return 1
   case "$1" in
@@ -66,7 +66,16 @@ version_output() {
     yara) "$binary" --version 2>&1 | head -n 1 ;;
     osv-scanner) "$binary" --version 2>&1 | head -n 2 ;;
     gitleaks) "$binary" version 2>&1 | head -n 1 ;;
-    semgrep) "$binary" --version 2>&1 | head -n 1 ;;
+    semgrep)
+      probe_home=$(mktemp -d "${TMPDIR:-/tmp}/covil-semgrep-version.XXXXXX") || return 1
+      if output=$(HOME="$probe_home" XDG_CONFIG_HOME="$probe_home/.config" SEMGREP_SETTINGS_FILE="$probe_home/settings.yml" SEMGREP_SEND_METRICS=off timeout 10s "$binary" scan --disable-version-check --version 2>&1); then
+        rm -rf -- "$probe_home"
+        printf '%s\n' "${output%%$'\n'*}"
+      else
+        rm -rf -- "$probe_home"
+        return 1
+      fi
+      ;;
     retirejs) "$binary" --version 2>&1 | head -n 1 ;;
   esac
 }

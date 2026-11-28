@@ -65,7 +65,16 @@ bash scripts/prepare-scanner-data.sh --apply --update osv-scanner
 # Diagnóstico local e rodada completa com os dados preparados
 bash scripts/check-dependencies.sh
 bash scripts/run-operational-round.sh
+
+# Diagnosticar um inspetor isoladamente com o mesmo VLG benigno, executor e sandbox
+bash scripts/run-operational-round.sh --inspector osv-scanner
+bash scripts/run-operational-round.sh --inspector semgrep
+bash scripts/run-operational-round.sh --inspector covil-ast
 ```
+
+Cada execução operacional imprime uma linha `HOM003_INSPECTOR_DIAGNOSTICS` antes das assertions. Ela contém os oito resultados (ou somente o selecionado), versão, estado, duração, código de saída quando o processo de scan iniciou, motivo codificado, contagens, cobertura, limitações e referências SHA-256 privadas. A linha não inclui achados individuais, conteúdo bruto dos scanners, stderr nem valores de segredo do Gitleaks. Em falhas de versão anteriores ao scan, o código de saída do scanner não existe e fica omitido; a razão aparece nas limitações. O comando `--inspector <id>` mantém ingestão da fixture assinada e o mesmo executor, montagem isolada e sandbox da rodada completa, executando apenas o inspetor indicado.
+
+O probe de versão Semgrep deve usar `semgrep scan --disable-version-check --version`. A forma genérica `semgrep --version` seleciona o comando de scan padrão e aciona a checagem remota de versão do Semgrep; em ambiente sem resposta do serviço, foi reproduzida uma espera de 20 s sem saída e timeout 124. O probe corrigido desabilita essa consulta e métricas, usa HOME temporário e retornou `1.187.0` imediatamente no teste local. Isso explica a ocorrência de probe sem saída, mas não identifica a causa da falha anterior da rodada integrada; use o diagnóstico por inspetor para obter a causa real.
 
 O script deve ser executado como usuário comum, não chama `sudo`, e prepara bases/certificados em diretório privado do usuário. Para ClamAV, copia um snapshot do diretório oficial mantido pelo FreshClam do sistema (por padrão `/var/lib/clamav`) e os certificados `.crt` instalados pelo pacote (por padrão `/etc/clamav/certs`). Assim, não há segundo download nem leitura de um arquivo de configuração temporário pelo perfil AppArmor de `/usr/bin/freshclam`. O operador deve deixar o mecanismo de atualização já administrado no host manter as bases; o preparador apenas copia, valida com `sigtool`/`clamscan` e registra hashes. `--update --apply clamav` captura novamente o estado atual do diretório do sistema, mas não executa FreshClam nem altera serviços. Se os diretórios não forem legíveis, a preparação falha com diagnóstico específico. Não se altera o perfil AppArmor e não se concede acesso ao HOME. Uma aquisição independente pelo FreshClam não é necessária neste fluxo.
 

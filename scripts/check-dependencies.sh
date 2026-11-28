@@ -34,10 +34,22 @@ check_data_record() {
 }
 
 check_command() {
-  local name=$1 binary=$2 version
+  local name=$1 binary=$2 version probe_home probe_status probe_output
   CHECK_VERSION=
   if ! command -v "$binary" >/dev/null 2>&1; then printf '%s: ausente; operacional: não testado\n' "$name"; incomplete=1; return; fi
-  if version=$(timeout 10s "$binary" --version 2>/dev/null | head -n 1) && [ -n "$version" ]; then
+  if [ "$binary" = semgrep ]; then
+    probe_home=$(mktemp -d "${TMPDIR:-/tmp}/covil-semgrep-version.XXXXXX") || { printf '%s\n' 'Semgrep: não foi possível criar HOME isolado para probe'; incomplete=1; return; }
+    probe_output="$probe_home/version.out"
+    HOME="$probe_home" XDG_CONFIG_HOME="$probe_home/.config" SEMGREP_SETTINGS_FILE="$probe_home/settings.yml" SEMGREP_SEND_METRICS=off timeout 10s "$binary" scan --disable-version-check --version >"$probe_output" 2>/dev/null
+    probe_status=$?
+    version=$(head -n 1 "$probe_output")
+    rm -rf -- "$probe_home"
+    if [ "$probe_status" -ne 0 ]; then version=; fi
+  else
+    if version=$(timeout 10s "$binary" --version 2>/dev/null); then probe_status=0; else probe_status=$?; fi
+    version=${version%%$'\n'*}
+  fi
+  if [ "$probe_status" -eq 0 ] && [ -n "$version" ]; then
     printf '%s: instalado e executável (%s); operacional: não testado\n' "$name" "$version"
     CHECK_VERSION=$version
   else

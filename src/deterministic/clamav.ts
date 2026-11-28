@@ -60,17 +60,18 @@ export async function inspectClamAv(directory: string, paths: ReadonlySet<string
   const start = performance.now(), observedAt = new Date().toISOString();
   const databaseDirectory = dataDirectories.databaseDirectory ?? DATABASE;
   const certificateDirectory = dataDirectories.certificateDirectory ?? CERTIFICATES;
-  let version = 'unavailable', rulesSha256 = UNAVAILABLE_HASH;
-  const result = (status: 'partial' | 'failed', limitations: string[], findings: NormalizedFinding[] = [], evidence: InspectorResult['evidence'] = [], examined = 0): InspectorResult => ({ inspector: 'clamav', version, status, inputSha256, configurationSha256: CONFIG_HASH, rulesSha256, observedAt, durationMs: performance.now() - start, findings, coverage: { examined, skipped: Math.max(0, paths.size - examined), basis: 'tool-reported' }, limitations, evidence });
+  let version = 'unavailable', rulesSha256 = UNAVAILABLE_HASH, exitCode: number | null | undefined;
+  const result = (status: 'partial' | 'failed', limitations: string[], findings: NormalizedFinding[] = [], evidence: InspectorResult['evidence'] = [], examined = 0): InspectorResult => ({ inspector: 'clamav', version, status, inputSha256, configurationSha256: CONFIG_HASH, rulesSha256, observedAt, durationMs: performance.now() - start, ...(exitCode === undefined ? {} : { exitCode }), findings, coverage: { examined, skipped: Math.max(0, paths.size - examined), basis: 'tool-reported' }, limitations, evidence });
   if ([...paths].some(path => /[\r\n]/.test(path))) return result('failed', ['unsupported_ambiguous_paths']);
   try {
     const probe = await probeVersion('clamav', signal, budget);
-    if (probe.status !== 'completed') return result('failed', [`version_probe_${probe.reason}`]);
+    if (probe.status !== 'completed') { exitCode = probe.exitCode; return result('failed', [`version_probe_${probe.reason}`]); }
     const observedVersion = probe.output.toString('utf8').trim();
     version = /^ClamAV [0-9]+\.[0-9]+\.[0-9]+$/.test(observedVersion) ? observedVersion : 'unavailable';
     if (version !== EXPECTED_VERSION) return result('failed', ['unsupported_clamav_version']);
     rulesSha256 = await databaseHash(databaseDirectory, certificateDirectory, signal, budget);
     const output = await runScan({ kind: 'clamav', inputDirectory: directory, databaseDirectory, certificateDirectory }, signal, budget);
+    exitCode = output.code;
     const evidence = [store.put(output.stdout, 'text/plain'), store.put(output.stderr, 'text/plain')];
     if (output.failure || (output.code !== 0 && output.code !== 1)) return result('failed', [output.failure ?? 'scan_failed'], [], evidence);
     if (await databaseHash(databaseDirectory, certificateDirectory, signal, budget) !== rulesSha256) return result('failed', ['database_changed'], [], evidence);

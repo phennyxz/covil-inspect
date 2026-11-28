@@ -39,6 +39,8 @@ export interface InspectorResult {
   rulesSha256: string;
   observedAt: string;
   durationMs: number;
+  /** Sanitized operating-system process exit code when a scanner process ran. */
+  exitCode?: number | null;
   findings: NormalizedFinding[];
   coverage: { examined: number; skipped: number; basis: 'tool-reported' | 'submitted-files' | 'unknown' };
   limitations: string[];

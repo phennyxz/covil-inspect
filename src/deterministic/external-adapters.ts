@@ -279,8 +279,9 @@ async function readConfigFile(path: string, budget?: InspectionBudget, signal?: 
 async function runAdapter(id: AdapterId, config: ExternalToolConfig, inputDirectory: string, paths: ReadonlySet<string>, inputSha256: string, store: EvidenceStore, signal?: AbortSignal, budget?: InspectionBudget): Promise<InspectorResult> {
   const start = performance.now(), observedAt = new Date().toISOString(), expected = TOOL[id];
   let version = 'unavailable', rulesSha256 = id === 'gitleaks' ? createHash('sha256').update('gitleaks-8.30.1-builtin-rules').digest('hex') : EMPTY_HASH;
+  let exitCode: number | null | undefined;
   const configurationSha256 = createHash('sha256').update(JSON.stringify([expected.config, config])).digest('hex');
-  const result = (status: InspectorResult['status'], limitations: string[], findings: NormalizedFinding[] = [], evidence: InspectorResult['evidence'] = []): InspectorResult => ({ inspector: id, version, status, inputSha256, configurationSha256, rulesSha256, observedAt, durationMs: performance.now() - start, findings, coverage: { examined: 0, skipped: 0, basis: 'unknown' }, limitations: [...limitations, 'per_file_coverage_not_reported'], evidence });
+  const result = (status: InspectorResult['status'], limitations: string[], findings: NormalizedFinding[] = [], evidence: InspectorResult['evidence'] = []): InspectorResult => ({ inspector: id, version, status, inputSha256, configurationSha256, rulesSha256, observedAt, durationMs: performance.now() - start, ...(exitCode === undefined ? {} : { exitCode }), findings, coverage: { examined: 0, skipped: 0, basis: 'unknown' }, limitations: [...limitations, 'per_file_coverage_not_reported'], evidence });
   let databaseDirectory: string | undefined, rulesDirectory: string | undefined;
   try {
     if (id === 'osv-scanner') databaseDirectory = config.osv?.databaseDirectory;
@@ -291,7 +292,7 @@ async function runAdapter(id: AdapterId, config: ExternalToolConfig, inputDirect
     if (databaseDirectory) rulesSha256 = await hashConfigured(databaseDirectory, signal, budget);
     if (rulesDirectory) rulesSha256 = await hashConfigured(rulesDirectory, signal, budget);
     const probe = await probeVersion(id, signal, budget);
-    if (probe.status !== 'completed') return result('failed', [`version_probe_${probe.reason}`]);
+    if (probe.status !== 'completed') { exitCode = probe.exitCode; return result('failed', [`version_probe_${probe.reason}`]); }
     const text = probe.output.toString('utf8').trim();
     const actual = text.match(/[0-9]+[.][0-9]+[.][0-9]+/)?.[0];
     version = actual ?? 'unavailable';
@@ -300,6 +301,7 @@ async function runAdapter(id: AdapterId, config: ExternalToolConfig, inputDirect
       : id === 'gitleaks' ? await runScan({ kind: id, inputDirectory }, signal, budget)
       : id === 'retirejs' ? await runScan({ kind: id, inputDirectory, databaseDirectory: databaseDirectory! }, signal, budget)
       : await withMaterializedFiles(new Map([['semgrep.yml', await readConfigFile(rulesDirectory!, budget, signal)]]), directory => runScan({ kind: id, inputDirectory, rulesDirectory: directory }, signal, budget), budget, signal);
+    exitCode = output.code;
     // Gitleaks output contains secret material in some versions despite redaction options.
     const evidence = id === 'gitleaks' ? [] : [store.put(output.stdout, 'application/json'), ...(output.stderr.length ? [store.put(output.stderr, 'text/plain')] : [])];
     if (output.failure || ![0, 1].includes(output.code ?? -1)) {

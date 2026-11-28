@@ -12,7 +12,7 @@ const executables: Readonly<Record<ExternalInspector, string>> = Object.freeze({
   gitleaks: '/usr/bin/gitleaks', retirejs: '/usr/bin/retire', semgrep: '/usr/bin/semgrep',
 });
 
-export type ProbeResult = { status: 'completed'; output: Buffer } | { status: 'failed'; reason: 'unavailable' | 'timeout' | 'cancelled' | 'output_limit' | 'execution_failed' | 'sandbox_unavailable' | 'invalid_resource_config' };
+export type ProbeResult = { status: 'completed'; output: Buffer } | { status: 'failed'; reason: 'unavailable' | 'timeout' | 'cancelled' | 'output_limit' | 'execution_failed' | 'sandbox_unavailable' | 'invalid_resource_config'; exitCode?: number };
 
 /** Only fixed --version probes are supported; this is not a scanner executor. */
 export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, budget?: InspectionBudget): Promise<ProbeResult> {
@@ -56,7 +56,9 @@ export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, 
     child.once('error', () => finish({ status: 'failed', reason: reason ?? 'unavailable' }));
     child.once('close', code => {
       const output = Buffer.concat(chunks);
-      finish(reason ? { status: 'failed', reason } : code === 0 ? { status: 'completed', output } : { status: 'failed', reason: isNamespaceSetupFailure(output) ? 'sandbox_unavailable' : 'execution_failed' });
+      finish(reason ? { status: 'failed', reason, ...(code === null ? {} : { exitCode: code }) }
+        : code === 0 ? { status: 'completed', output }
+          : { status: 'failed', reason: isNamespaceSetupFailure(output) ? 'sandbox_unavailable' : 'execution_failed', ...(code === null ? {} : { exitCode: code }) });
     });
     if (activeSignal?.aborted) abort();
   });

@@ -27,14 +27,14 @@ export function parseYaraOutput(stdout: Buffer, paths: ReadonlySet<string>): { f
 /** Rules are configured by the trusted operator, never selected by the submitter. */
 export async function inspectYara(directory: string, paths: ReadonlySet<string>, inputSha256: string, store: EvidenceStore, rules?: YaraRules, signal?: AbortSignal, budget?: InspectionBudget): Promise<InspectorResult> {
   const started = performance.now(), observedAt = new Date().toISOString();
-  let version = 'unavailable', rulesSha256 = UNAVAILABLE_HASH;
+  let version = 'unavailable', rulesSha256 = UNAVAILABLE_HASH, exitCode: number | null | undefined;
   const configurationSha256 = createHash('sha256').update(JSON.stringify(['yara-4.5.0:recursive:no-follow:no-console:offline:bwrap:v1', rules?.license ?? 'unavailable'])).digest('hex');
-  const result = (status: 'partial' | 'failed', limitations: string[], findings: NormalizedFinding[] = [], evidence: InspectorResult['evidence'] = []): InspectorResult => ({ inspector: 'yara', version, status, inputSha256, configurationSha256, rulesSha256, observedAt, durationMs: performance.now() - started, findings, coverage: { examined: 0, skipped: 0, basis: 'unknown' }, limitations: [...limitations, 'per_file_coverage_not_reported'], evidence });
+  const result = (status: 'partial' | 'failed', limitations: string[], findings: NormalizedFinding[] = [], evidence: InspectorResult['evidence'] = []): InspectorResult => ({ inspector: 'yara', version, status, inputSha256, configurationSha256, rulesSha256, observedAt, durationMs: performance.now() - started, ...(exitCode === undefined ? {} : { exitCode }), findings, coverage: { examined: 0, skipped: 0, basis: 'unknown' }, limitations: [...limitations, 'per_file_coverage_not_reported'], evidence });
   if (!rules || !isAbsolute(rules.path) || !/^[A-Za-z0-9.+-]{1,128}$/.test(rules.license)) return result('failed', ['yara_rules_or_license_not_configured']);
   if ([...paths].some(path => /[\r\n]/.test(path))) return result('failed', ['unsupported_ambiguous_paths']);
   try {
     const probe = await probeVersion('yara', signal, budget);
-    if (probe.status !== 'completed') return result('failed', [`version_probe_${probe.reason}`]);
+    if (probe.status !== 'completed') { exitCode = probe.exitCode; return result('failed', [`version_probe_${probe.reason}`]); }
     const observed = probe.output.toString('utf8').trim();
     version = /^\d+\.\d+\.\d+$/.test(observed) ? observed : 'unavailable';
     if (version !== '4.5.0') return result('failed', ['unsupported_yara_version']);
@@ -52,6 +52,7 @@ export async function inspectYara(directory: string, paths: ReadonlySet<string>,
     } finally { await handle.close(); }
     rulesSha256 = createHash('sha256').update(bytes).digest('hex');
     const output = await withMaterializedFiles(new Map([['rules.yar', bytes]]), ruleDirectory => runScan({ kind: 'yara', inputDirectory: directory, rulesDirectory: ruleDirectory }, signal, budget), budget, signal);
+    exitCode = output.code;
     const evidence = [store.put(output.stdout, 'text/plain'), store.put(output.stderr, 'text/plain')];
     if (output.failure || output.code !== 0) return result('failed', [output.failure ?? 'yara_scan_failed'], [], evidence);
     let parsed: ReturnType<typeof parseYaraOutput>;

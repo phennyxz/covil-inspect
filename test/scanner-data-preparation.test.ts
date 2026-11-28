@@ -320,7 +320,7 @@ test('Semgrep reuses prior hashes only after rerunning positive and negative con
     const scanLog = join(root, 'semgrep-scans.log');
     await writeFile(join(bin, 'semgrep'), [
       '#!/bin/bash', 'set -eu',
-      'if [[ "${1:-}" == --version ]]; then echo "semgrep 1.187.0"; exit 0; fi',
+      'if [[ " $* " == *" --version "* ]]; then echo "semgrep 1.187.0"; exit 0; fi',
       'target="${@: -1}"',
       `printf '%s\\n' "$target" >> '${scanLog}'`,
       'test -s "$target/positive-eval.js"', 'test -s "$target/positive-function.js"',
@@ -337,6 +337,40 @@ test('Semgrep reuses prior hashes only after rerunning positive and negative con
     const scans = (await readFile(scanLog, 'utf8')).trim().split('\n');
     assert.ok(scans.length >= 2, 'revalidação no reuso e no persist deve executar o scanner');
     assert.ok(scans.every(path => path.includes('/fixture.') && path.includes('/targets')));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('all preparation defers persistence so existing Semgrep controls run once at final configuration publication', { skip: process.getuid?.() === 0 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'covil-data-all-semgrep-'));
+  try {
+    const home = join(root, 'home'), bin = join(root, 'bin'), data = join(root, 'data'), rules = join(data, 'semgrep');
+    await mkdir(home); await mkdir(bin); await mkdir(rules, { recursive: true });
+    await writeFile(join(rules, 'semgrep-hom003.yml'), await readFile('rules/semgrep-hom003.yml'));
+    await writeFile(join(rules, 'LICENSE-MIT.txt'), await readFile('rules/LICENSE-MIT.txt'));
+    const record = spawnSync('python3', [helper, 'record', '--root', rules, '--output', join(data, 'metadata', 'semgrep.json'), '--component', 'semgrep', '--source', 'local prior v1 fixture', '--version', '1.187.0', '--license', 'MIT'], { encoding: 'utf8' });
+    assert.equal(record.status, 0, `${record.stdout}\n${record.stderr}`);
+    for (const tool of ['sigtool', 'clamscan', 'yara', 'osv-scanner', 'gitleaks']) {
+      await writeFile(join(bin, tool), '#!/bin/sh\necho incompatible-fixture-version\nexit 0\n', { mode: 0o755 });
+    }
+    await writeFile(join(bin, 'node'), '#!/bin/sh\necho incompatible-fixture-version\nexit 0\n', { mode: 0o755 });
+    const scanLog = join(root, 'scan-count.log');
+    await writeFile(join(bin, 'semgrep'), [
+      '#!/bin/bash', 'set -eu',
+      'if [[ " $* " == *" --version "* ]]; then echo "1.187.0"; exit 0; fi',
+      `printf 'scan\\n' >> '${scanLog}'`,
+      'target="${@: -1}"',
+      'test -s "$target/positive-eval.js"', 'test -s "$target/positive-function.js"',
+      'test -s "$target/negative.js"', 'test -s "$target/negative.ts"',
+      'python3 - "$target" <<\'PY\'',
+      'import json,sys,os', 'p=sys.argv[1]',
+      'print(json.dumps({"results":[{"check_id":"covil.javascript.dynamic-eval-indicator","path":os.path.join(p,"positive-eval.js")},{"check_id":"covil.javascript.function-constructor-indicator","path":os.path.join(p,"positive-function.js")}]}))',
+      'PY',
+    ].join('\n'), { mode: 0o755 });
+    const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, COVIL_INSPECT_DATA_HOME: data };
+    const prepared = spawnSync('/bin/bash', ['scripts/prepare-scanner-data.sh', '--apply', 'all'], { encoding: 'utf8', env, timeout: 30_000 });
+    assert.equal(prepared.status, 1, `${prepared.stdout}\n${prepared.stderr}`);
+    assert.equal((await readFile(scanLog, 'utf8')).trim().split('\n').length, 2, 'Semgrep rules validate once during reuse and once while final config is published, not once per scanner');
+    assert.match(await readFile(join(home, '.local/share/covil-inspect/scanner-data.env'), 'utf8'), /COVIL_SEMGREP_RULES=/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -361,10 +395,16 @@ test('saved scanner configuration is parsed as data and explicit environment win
 
 test('runner keeps the executor data destinations fixed and revalidates complete provenance first', async () => {
   const runner = await readFile('scripts/run-operational-round.sh', 'utf8');
+  const round = await readFile('src/deterministic/local-round.ts', 'utf8');
+  const operationalTest = await readFile('test/operational-round.test.ts', 'utf8');
   const dataValidator = await readFile('scripts/scanner-data-utils.py', 'utf8');
   const executor = await readFile('src/deterministic/executor.ts', 'utf8');
   assert.match(runner, /--full-hash/);
   assert.match(runner, /COVIL_RUN_REAL_SCANS=1/);
+  assert.match(runner, /--inspector/);
+  assert.match(runner, /COVIL_RUN_REAL_INSPECTOR/);
+  assert.match(round, /onlyInspector/);
+  assert.match(operationalTest, /HOM003_INSPECTOR_DIAGNOSTICS/);
   assert.match(dataValidator, /daily\.cvd/);
   assert.match(executor, /request\.databaseDirectory, '\/db'/);
   assert.match(executor, /request\.certificateDirectory, '\/etc\/clamav\/certs'/);

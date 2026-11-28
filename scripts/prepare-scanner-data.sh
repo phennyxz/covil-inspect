@@ -22,6 +22,8 @@ METADATA="$DATA_HOME/metadata"
 apply=0
 update=0
 component=
+defer_config_persist=0
+persist_config_only=0
 work_dirs=()
 pending_record=
 
@@ -34,6 +36,8 @@ while (($#)); do
   case "$1" in
     --apply) apply=1 ;;
     --update) update=1 ;;
+    --defer-config-persist) defer_config_persist=1 ;;
+    --persist-config-only) persist_config_only=1 ;;
     -h|--help) usage; exit 0 ;;
     clamav|yara|osv-scanner|retirejs|semgrep|gitleaks|all)
       [[ -z "$component" ]] || { usage >&2; exit 2; }
@@ -42,7 +46,10 @@ while (($#)); do
   esac
   shift
 done
-[[ -n "$component" ]] || { usage >&2; exit 2; }
+[[ -n "$component" || $persist_config_only -eq 1 ]] || { usage >&2; exit 2; }
+if (( persist_config_only )); then
+  if (( ! apply || update )) || [[ -n "$component" ]]; then usage >&2; exit 2; fi
+fi
 if (( update )) && [[ "$component" != all && "$component" != clamav && "$component" != osv-scanner ]]; then
   printf '%s\n' '--update aplica-se somente a clamav/osv-scanner ou all; YARA e Retire.js usam snapshots fixados.' >&2
   exit 2
@@ -51,7 +58,8 @@ if (( update && ! apply )); then printf '%s\n' '--update exige também --apply p
 
 all_components=(clamav yara osv-scanner gitleaks retirejs semgrep)
 components=("${all_components[@]}")
-if [[ "$component" != all ]]; then components=("$component"); fi
+if (( persist_config_only )); then components=()
+elif [[ "$component" != all ]]; then components=("$component"); fi
 
 plan_component() {
   case "$1" in
@@ -71,7 +79,7 @@ if (( ! apply )); then printf '%s\n' 'Plano apenas. Revise as origens e licença
 if [[ "$component" == all ]]; then
   overall_status=0
   for item in "${all_components[@]}"; do
-    args=(--apply)
+    args=(--apply --defer-config-persist)
     if (( update )); then args+=(--update); fi
     args+=("$item")
     if bash "$SCRIPT_DIR/prepare-scanner-data.sh" "${args[@]}"; then
@@ -81,6 +89,12 @@ if [[ "$component" == all ]]; then
       overall_status=1
     fi
   done
+  if bash "$SCRIPT_DIR/prepare-scanner-data.sh" --apply --persist-config-only; then
+    printf 'RESULTADO configuração local: PASS (%s/scanner-data.env validado uma única vez)\n' "$CONFIG_HOME"
+  else
+    printf '%s\n' 'RESULTADO configuração local: FAIL (não foi possível validar/persistir uma única configuração consolidada)' >&2
+    overall_status=1
+  fi
   exit "$overall_status"
 fi
 if [[ $(id -u) -eq 0 ]]; then printf '%s\n' 'Execute como usuário comum; o preparo não usa sudo nem altera diretórios do sistema.' >&2; exit 2; fi
@@ -150,7 +164,7 @@ publish_dir() {
 }
 
 version_is() {
-  local tool=$1 expected=$2 output probe_home probe_output
+  local tool=$1 expected=$2 output probe_home probe_output probe_status
   command -v "$tool" >/dev/null 2>&1 || { printf '%s: dependência ausente.\n' "$tool" >&2; return 1; }
   case "$tool" in
     gitleaks) output=$(timeout 15s "$tool" version 2>&1 | head -n 2 || true) ;;
@@ -158,10 +172,15 @@ version_is() {
       probe_home=$(mktemp -d "$DATA_HOME/.staging/semgrep-version.XXXXXX")
       work_dirs+=("$probe_home")
       probe_output="$probe_home/version.out"
-      if ! HOME="$probe_home" XDG_CONFIG_HOME="$probe_home/.config" SEMGREP_SETTINGS_FILE="$probe_home/settings.yml" timeout 20s "$tool" --version >"$probe_output" 2>&1; then
+      set +e
+      HOME="$probe_home" XDG_CONFIG_HOME="$probe_home/.config" SEMGREP_SETTINGS_FILE="$probe_home/settings.yml" SEMGREP_SEND_METRICS=off timeout 20s "$tool" scan --disable-version-check --version >"$probe_output" 2>&1
+      probe_status=$?
+      set -e
+      if (( probe_status != 0 )); then
         output=$(head -n 2 "$probe_output" | tr '\n' ' ')
         rm -rf -- "$probe_home"
-        printf 'Semgrep não concluiu o probe de versão em HOME temporário: %s\n' "${output:-sem saída}" >&2
+        if [[ -z "$output" ]]; then output="sem saída; processo terminou com código $probe_status"; fi
+        printf 'Semgrep não concluiu o probe de versão local sem consulta remota (código %s): %s\n' "$probe_status" "${output:0:300}" >&2
         return 1
       fi
       output=$(head -n 2 "$probe_output")
@@ -384,7 +403,7 @@ persist_config() {
 }
 
 covil_exit_code=0
-trap 'covil_exit_code=$?; trap - EXIT; if ! persist_config; then (( covil_exit_code != 0 )) || covil_exit_code=1; fi; cleanup; exit "$covil_exit_code"' EXIT
+trap 'covil_exit_code=$?; trap - EXIT; if (( ! defer_config_persist )) && ! persist_config; then (( covil_exit_code != 0 )) || covil_exit_code=1; fi; cleanup; exit "$covil_exit_code"' EXIT
 if (( update )); then
   printf '%s\n' 'Atualização solicitada; somente ClamAV e OSV-Scanner são feeds mutáveis.'
 fi
@@ -398,4 +417,6 @@ for item in "${components[@]}"; do
     gitleaks) prepare_gitleaks ;;
   esac
 done
-printf 'Configuração local persistida em %s/scanner-data.env (modo 0600).\n' "$DATA_HOME"
+if (( ! defer_config_persist && ! persist_config_only )); then
+  printf 'Configuração local persistida em %s/scanner-data.env (modo 0600).\n' "$CONFIG_HOME"
+fi

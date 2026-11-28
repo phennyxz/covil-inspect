@@ -16,6 +16,8 @@ test('registry fixes the required inspection order without VirusTotal', () => {
 
 test('formal result schema rejects missing fields, invalid timestamps and non-private evidence', () => {
   assert.equal(isInspectorResult(result), true);
+  assert.equal(isInspectorResult({ ...result, exitCode: 1 }), true);
+  assert.equal(isInspectorResult({ ...result, exitCode: '1' }), false);
   assert.equal(isInspectorResult({ ...result, observedAt: '2026-02-30T00:00:00.000Z' }), false);
   assert.equal(isInspectorResult({ ...result, inputSha256: 'bad' }), false);
   assert.equal(isInspectorResult({ ...result, evidence: [{ sha256: hash, bytes: 1, mediaType: 'text/plain', private: false }] }), false);

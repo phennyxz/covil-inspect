@@ -13,6 +13,7 @@
     "rulesSha256": { "$ref": "#/$defs/hash" },
     "observedAt": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$" },
     "durationMs": { "type": "number", "minimum": 0 },
+    "exitCode": { "type": ["integer", "null"] },
     "findings": { "type": "array", "maxItems": 1024, "items": { "$ref": "#/$defs/finding" } },
     "coverage": { "type": "object", "additionalProperties": false, "required": ["examined", "skipped", "basis"], "properties": { "examined": { "type": "integer", "minimum": 0 }, "skipped": { "type": "integer", "minimum": 0 }, "basis": { "enum": ["tool-reported", "submitted-files", "unknown"] } } },
     "limitations": { "type": "array", "maxItems": 256, "items": { "type": "string", "minLength": 1, "maxLength": 1024 } },
