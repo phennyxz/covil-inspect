@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process';
-import { join } from 'node:path';
 import type { InspectionBudget } from './budget.js';
-import { nodeRuntime } from './node-runtime.js';
+import { nodeRuntime, retireRuntimeMountArgs, RETIRE_CLI_PATH } from './node-runtime.js';
 import { isNamespaceSetupFailure } from './sandbox-failure.js';
 import { processResourceLimits } from './resource-limits.js';
+import { classifyProcessFailure } from './failure-diagnostic.js';
+import type { FailureDiagnosticCode } from './failure-diagnostic.js';
 import type { InspectorId } from './contracts.js';
+import type { ProcessResourceLimits } from './resource-limits.js';
 
 type ExternalInspector = Exclude<InspectorId, 'covil-ast' | 'text'>;
 const executables: Readonly<Record<ExternalInspector, string>> = Object.freeze({
@@ -12,9 +14,26 @@ const executables: Readonly<Record<ExternalInspector, string>> = Object.freeze({
   gitleaks: '/usr/bin/gitleaks', retirejs: '/usr/bin/retire', semgrep: '/usr/bin/semgrep',
 });
 
-export type ProbeResult = { status: 'completed'; output: Buffer } | { status: 'failed'; reason: 'unavailable' | 'timeout' | 'cancelled' | 'output_limit' | 'execution_failed' | 'sandbox_unavailable' | 'invalid_resource_config'; exitCode?: number };
+export type ProbeFailureReason = 'unavailable' | 'timeout' | 'cancelled' | 'output_limit' | 'execution_failed' | 'sandbox_unavailable' | 'invalid_resource_config' | FailureDiagnosticCode;
+export type ProbeResult = { status: 'completed'; output: Buffer } | { status: 'failed'; reason: ProbeFailureReason; exitCode?: number };
 
-/** Only fixed --version probes are supported; this is not a scanner executor. */
+/** Fixed, inspectable sandbox argv; VLG paths never participate in version probes. */
+export function versionProbeArgv(id: ExternalInspector, limits: ProcessResourceLimits, cwd = process.cwd()): string[] {
+  const args = [`--as=${limits.addressSpaceBytes}`, `--cpu=${limits.cpuSeconds}`, `--nproc=${limits.nproc}`, '--', '/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
+    '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chdir', '/tmp',
+    '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin'];
+  if (id === 'semgrep') args.push('--dir', '/tmp/home', '--dir', '/tmp/home/.config', '--setenv', 'HOME', '/tmp/home', '--setenv', 'XDG_CONFIG_HOME', '/tmp/home/.config', '--setenv', 'SEMGREP_SETTINGS_FILE', '/tmp/home/settings.yml', '--setenv', 'SEMGREP_SEND_METRICS', 'off');
+  if (id === 'retirejs') {
+    args.push(...retireRuntimeMountArgs(cwd));
+    const runtime = nodeRuntime();
+    args.push('--', runtime.executable, RETIRE_CLI_PATH, '--version');
+  } else if (id === 'gitleaks') args.push('--', executables[id], 'version');
+  else if (id === 'semgrep') args.push('--', executables[id], 'scan', '--disable-version-check', '--version');
+  else args.push('--', executables[id], '--version');
+  return args;
+}
+
+/** Only fixed local version probes are supported; this is not a scanner executor. */
 export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, budget?: InspectionBudget): Promise<ProbeResult> {
   if (process.platform !== 'linux' || !Object.hasOwn(executables, id)) return { status: 'failed', reason: 'unavailable' };
   const resourceResult = processResourceLimits(id, 'probe');
@@ -23,17 +42,7 @@ export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, 
   const activeSignal = budget ? AbortSignal.any([...(signal ? [signal] : []), budget.deadlineSignal]) : signal;
   try { budget?.claimProcess(activeSignal); } catch { return { status: 'failed', reason: 'cancelled' }; }
   if (activeSignal?.aborted) return { status: 'failed', reason: 'cancelled' };
-  const args = [`--as=${limits.addressSpaceBytes}`, `--cpu=${limits.cpuSeconds}`, `--nproc=${limits.nproc}`, '--', '/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
-    '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chdir', '/tmp',
-    '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin'];
-  if (id === 'retirejs') {
-    const modules = join(process.cwd(), 'node_modules');
-    args.push('--dir', '/opt', '--dir', '/opt/covil-node-modules');
-    for (const name of ['retire', 'astronomical', 'commander', 'walkdir', 'zod']) args.push('--ro-bind', join(modules, name), `/opt/covil-node-modules/${name}`);
-    const runtime = nodeRuntime();
-    if (runtime.mountSource && runtime.mountTarget) args.push('--dir', '/opt/covil-node-runtime', '--dir', '/opt/covil-node-runtime/bin', '--ro-bind', runtime.mountSource, runtime.mountTarget);
-    args.push('--', runtime.executable, '/opt/covil-node-modules/retire/lib/cli.js', '--version');
-  } else args.push('--', executables[id], '--version');
+  const args = versionProbeArgv(id, limits);
   return new Promise(resolve => {
     const child = spawn('/usr/bin/prlimit', args, { shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: '/usr/bin', LANG: 'C.UTF-8' } });
     let done = false, reason: 'timeout' | 'cancelled' | 'output_limit' | undefined, size = 0;
@@ -58,7 +67,7 @@ export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, 
       const output = Buffer.concat(chunks);
       finish(reason ? { status: 'failed', reason, ...(code === null ? {} : { exitCode: code }) }
         : code === 0 ? { status: 'completed', output }
-          : { status: 'failed', reason: isNamespaceSetupFailure(output) ? 'sandbox_unavailable' : 'execution_failed', ...(code === null ? {} : { exitCode: code }) });
+          : { status: 'failed', reason: isNamespaceSetupFailure(output) ? 'sandbox_unavailable' : classifyProcessFailure(output, 'probe'), ...(code === null ? {} : { exitCode: code }) });
     });
     if (activeSignal?.aborted) abort();
   });

@@ -306,7 +306,7 @@ async function runAdapter(id: AdapterId, config: ExternalToolConfig, inputDirect
     const evidence = id === 'gitleaks' ? [] : [store.put(output.stdout, 'application/json'), ...(output.stderr.length ? [store.put(output.stderr, 'text/plain')] : [])];
     if (output.failure || ![0, 1].includes(output.code ?? -1)) {
       if (id === 'gitleaks') { output.stdout.fill(0); output.stderr.fill(0); }
-      return result('failed', [output.failure ?? 'scan_failed'], [], evidence);
+      return result('failed', [output.diagnostic ?? output.failure ?? 'scan_failed'], [], evidence);
     }
     let parsed: Parsed;
     try {

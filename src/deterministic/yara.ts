@@ -12,6 +12,8 @@ import type { InspectionBudget } from './budget.js';
 
 export interface YaraRules { path: string; license: string }
 const UNAVAILABLE_HASH = createHash('sha256').update('yara-rules-unavailable').digest('hex');
+// Operator-provided rules are trusted configuration, separate from the untrusted VLG limits.
+export const MAX_TRUSTED_RULES_BYTES = 512 * 1024 * 1024;
 
 export function parseYaraOutput(stdout: Buffer, paths: ReadonlySet<string>): { findings: NormalizedFinding[]; valid: boolean } {
   const lines = new TextDecoder('utf-8', { fatal: true }).decode(stdout).split('\n').filter(Boolean);
@@ -42,7 +44,7 @@ export async function inspectYara(directory: string, paths: ReadonlySet<string>,
     let bytes: Buffer;
     try {
       const info = await handle.stat();
-      if (!info.isFile() || info.size < 1 || info.size > 1024 * 1024) return result('failed', ['invalid_yara_rules']);
+      if (!info.isFile() || info.size < 1 || info.size > MAX_TRUSTED_RULES_BYTES) return result('failed', ['invalid_yara_rules']);
       budget?.chargeConfigBytes(info.size, signal);
       bytes = Buffer.alloc(info.size);
       let offset = 0;
@@ -54,7 +56,7 @@ export async function inspectYara(directory: string, paths: ReadonlySet<string>,
     const output = await withMaterializedFiles(new Map([['rules.yar', bytes]]), ruleDirectory => runScan({ kind: 'yara', inputDirectory: directory, rulesDirectory: ruleDirectory }, signal, budget), budget, signal);
     exitCode = output.code;
     const evidence = [store.put(output.stdout, 'text/plain'), store.put(output.stderr, 'text/plain')];
-    if (output.failure || output.code !== 0) return result('failed', [output.failure ?? 'yara_scan_failed'], [], evidence);
+    if (output.failure || output.code !== 0) return result('failed', [output.diagnostic ?? output.failure ?? 'yara_scan_failed'], [], evidence);
     let parsed: ReturnType<typeof parseYaraOutput>;
     try { parsed = parseYaraOutput(output.stdout, paths); }
     catch { return result('failed', ['invalid_yara_output'], [], evidence); }

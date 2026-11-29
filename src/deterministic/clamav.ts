@@ -73,7 +73,7 @@ export async function inspectClamAv(directory: string, paths: ReadonlySet<string
     const output = await runScan({ kind: 'clamav', inputDirectory: directory, databaseDirectory, certificateDirectory }, signal, budget);
     exitCode = output.code;
     const evidence = [store.put(output.stdout, 'text/plain'), store.put(output.stderr, 'text/plain')];
-    if (output.failure || (output.code !== 0 && output.code !== 1)) return result('failed', [output.failure ?? 'scan_failed'], [], evidence);
+    if (output.failure || (output.code !== 0 && output.code !== 1)) return result('failed', [output.diagnostic ?? output.failure ?? 'scan_failed'], [], evidence);
     if (await databaseHash(databaseDirectory, certificateDirectory, signal, budget) !== rulesSha256) return result('failed', ['database_changed'], [], evidence);
     let parsed: ReturnType<typeof parseClamOutput>;
     try { parsed = parseClamOutput(output.stdout, output.code, paths); }

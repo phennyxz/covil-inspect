@@ -2,8 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseGitleaksOutput, parseOsvOutput, parseRetireOutput, parseSemgrepOutput, sanitizeGitleaksJson } from '../src/deterministic/external-adapters.js';
 import { InspectionBudget } from '../src/deterministic/budget.js';
-import { runScan } from '../src/deterministic/executor.js';
+import { osvScanArgv, runScan } from '../src/deterministic/executor.js';
 import { isNamespaceSetupFailure } from '../src/deterministic/sandbox-failure.js';
+import { classifyProcessFailure } from '../src/deterministic/failure-diagnostic.js';
+import { MAX_TRUSTED_RULES_BYTES } from '../src/deterministic/yara.js';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 
 const paths = new Set(['deps/package-lock.json', 'assets/cow (1).js']);
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
@@ -64,6 +68,39 @@ test('Bubblewrap namespace denials are classified without exposing native stderr
   assert.equal(isNamespaceSetupFailure(Buffer.from('bwrap: No permissions to create new namespace')), true);
   assert.equal(isNamespaceSetupFailure(Buffer.from('operation not permitted while setting up namespace')), true);
   assert.equal(isNamespaceSetupFailure(Buffer.from('scanner found no issues')), false);
+});
+
+test('operational diagnostics classify probe and scan startup causes without retaining native output', () => {
+  const cases = [
+    ['bwrap: Creating new namespace failed: Operation not permitted', 'namespace_unavailable'],
+    ['bwrap: bind source path /opt/foo does not exist', 'mount_source_missing'],
+    ['Error: Cannot find module meriyah', 'dependency_missing'],
+    ['unknown flag: --made-up', 'arguments_rejected'],
+    ['resource temporarily unavailable', 'resource_exhausted'],
+    ['could not load db for npm ecosystem', 'database_unavailable'],
+    ['No package sources found', 'manifest_not_found'],
+    ['invalid rule syntax', 'rules_invalid'],
+  ] as const;
+  for (const [message, expected] of cases) {
+    const code = classifyProcessFailure(Buffer.from(message), 'scan');
+    assert.equal(code, expected);
+    assert.equal(JSON.stringify({ code }).includes(message), false);
+  }
+  assert.equal(classifyProcessFailure(Buffer.from('error while loading shared libraries'), 'probe'), 'runtime_incompatible');
+});
+
+test('trusted YARA limit matches the preparer limit and is distinct from VLG limits', async () => {
+  assert.equal(MAX_TRUSTED_RULES_BYTES, 512 * 1024 * 1024);
+  const utils = await readFile(resolve('scripts/scanner-data-utils.py'), 'utf8');
+  assert.match(utils, /MAX_YARA_BYTES\s*=\s*512\s*\*\s*1024\s*\*\s*1024/);
+  assert.ok(MAX_TRUSTED_RULES_BYTES > 64 * 1024 * 1024);
+});
+
+test('OSV 2.7.1 runner uses verified offline DB flags and treats empty manifests as partial coverage', () => {
+  const args = osvScanArgv();
+  assert.ok(args.includes('--offline') && args.includes('--offline-vulnerabilities'));
+  assert.ok(args.includes('--data-source=native') && args.includes('--allow-no-lockfiles') && args.includes('--all-packages'));
+  assert.equal(args.includes('--download-offline-databases'), false);
 });
 
 test('aggregate byte and entry budgets enforce the approved HOM-002 limits', () => {
