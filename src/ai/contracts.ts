@@ -3,9 +3,9 @@ import type { Content, FunctionCall, GenerateContentResponseUsageMetadata } from
 import type { InspectorId, InspectorResult } from '../deterministic/contracts.js';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
-export const HOM004_RESULT_SCHEMA_VERSION = 'covil.hom004.analysis/1.0';
+export const HOM004_RESULT_SCHEMA_VERSION = 'covil.hom004.analysis/1.1';
 export const HOM004_POLICY_VERSION = 'covil-inspection-policy/1.0';
-export const HOM004_PROMPT_VERSION = 'covil-hom004-contextual-inspector/1.0';
+export const HOM004_PROMPT_VERSION = 'covil-hom004-contextual-inspector/1.1';
 
 export interface GeminiConfiguration {
   project: string;
@@ -65,6 +65,7 @@ export interface AiBudgetSnapshot {
   maxGenerationCalls: number;
   maxComplementaryAnalyses: number;
   estimatedCostUsd: number;
+  estimatedCostByProvider: { 'vertex-ai': number; ollama: number };
   maxEstimatedCostUsd: number;
   inputUsdPerMillionTokens: number;
   outputUsdPerMillionTokens: number;
@@ -89,13 +90,26 @@ export interface AiProviderResponse {
   modelVersion?: string;
   usage?: GenerateContentResponseUsageMetadata;
   candidateContent?: Content;
+  inputTokensUsed?: number;
+  outputTokensUsed?: number;
+  providerVersion?: string;
+  modelDigest?: string;
 }
 
-export interface GeminiProvider {
-  readonly providerId: 'vertex-ai';
+export interface AiProvider {
+  readonly providerId: 'vertex-ai' | 'ollama';
+  readonly modelId?: string;
+  readonly institutionalEligible?: boolean;
+  readonly configurationFingerprint?: string;
+  readonly providerVersion?: string | undefined;
+  readonly modelDigest?: string | undefined;
+  prepare?(signal: AbortSignal): Promise<void>;
   countTokens(contents: Content[], toolsEnabled: boolean, signal: AbortSignal): Promise<number>;
   generate(request: AiProviderRequest): Promise<AiProviderResponse>;
 }
+
+/** Compatibility alias retained for existing HOM-004 callers. */
+export type GeminiProvider = AiProvider;
 
 export interface Hom004Finding {
   id: string;
@@ -115,19 +129,24 @@ export interface Hom004AnalysisResult {
   schemaVersion: typeof HOM004_RESULT_SCHEMA_VERSION;
   inspectionId: string;
   objectSha256: string;
-  provider: 'vertex-ai';
+  provider: 'vertex-ai' | 'ollama';
   model: string;
   modelVersion: string | null;
+  providerVersion: string | null;
+  modelDigest: string | null;
   promptVersion: string;
   promptSha256: string;
   policyVersion: string;
   policySha256: string;
   configurationSha256: string;
   state: 'completed' | 'partial' | 'failed';
+  contextualAnalysisCompleted: boolean;
+  deterministicCoverage: 'complete' | 'partial' | 'failed';
+  institutionalSufficiency: 'not_assessed_by_hom004';
   failure: string | null;
   summary: string;
   deterministicResults: InspectorResult[];
-  context: { sha256: string; includedFiles: number; omittedFiles: number; includedBytes: number; omittedBytes: number; deterministicFindingsIncluded: number; deterministicFindingsOmitted: number; redactedFiles: number; limitations: string[] };
+  context: { sha256: string; instructionsVersion: string; instructionsSha256: string; procedures: Array<{ id: string; version: string; sha256: string; groupId: string | null; state: 'executed' | 'omitted' | 'incomplete'; reason: string }>; includedFiles: number; omittedFiles: number; includedBytes: number; omittedBytes: number; deterministicFindingsIncluded: number; deterministicFindingsOmitted: number; redactedFiles: number; limitations: string[] };
   findings: Hom004Finding[];
   behaviorAssessments: Array<{ topic: string; state: 'consistent' | 'concern' | 'unresolved' | 'not_applicable'; summary: string; fileRefs: string[]; evidenceRefs: string[] }>;
   uncertainties: string[];

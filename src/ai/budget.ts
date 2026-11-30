@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { APPROVED_GEMINI_MODELS, type GeminiConfiguration, type AiBudgetSnapshot } from './contracts.js';
 
-export class GeminiInspectionBudget {
+export class AiInspectionBudget {
   readonly startedAt = performance.now();
   readonly deadlineSignal: AbortSignal;
   private countRequests = 0;
@@ -9,10 +9,14 @@ export class GeminiInspectionBudget {
   private retries = 0;
   private inputTokens = 0;
   private outputTokens = 0;
-  private readonly outputReservations: number[] = [];
+  private lastInputReservation = 0;
+  private readonly outputReservations: Array<{ tokens: number; provider: 'vertex-ai' | 'ollama'; outputRate: number }> = [];
   private complementary = 0;
-  private readonly inputUsdPerMillion: number;
-  private readonly outputUsdPerMillion: number;
+  private activeProvider: 'vertex-ai' | 'ollama' = 'vertex-ai';
+  private activeInputUsdPerMillion: number;
+  private activeOutputUsdPerMillion: number;
+  private readonly modelRates: { inputUsdPerMillionTokens: number; outputUsdPerMillionTokens: number };
+  private readonly providerCosts: Record<'vertex-ai' | 'ollama', { input: number; output: number }> = { 'vertex-ai': { input: 0, output: 0 }, ollama: { input: 0, output: 0 } };
   private readonly limits: Required<Pick<GeminiConfiguration, 'requestTimeoutMs' | 'maxWallMs' | 'maxInputTokens' | 'maxOutputTokens' | 'maxTotalOutputTokens' | 'maxGenerationCalls' | 'maxRetries' | 'maxComplementaryAnalyses' | 'maxEstimatedCostUsd'>>;
 
   constructor(config: GeminiConfiguration) {
@@ -20,8 +24,9 @@ export class GeminiInspectionBudget {
     const modelRates = APPROVED_GEMINI_MODELS[config.model as keyof typeof APPROVED_GEMINI_MODELS];
     if (!modelRates) throw new TypeError('unsupported_or_preview_model_id');
     const rates = config.location === 'global' ? modelRates.global : modelRates.regional;
-    this.inputUsdPerMillion = rates.inputUsdPerMillionTokens;
-    this.outputUsdPerMillion = rates.outputUsdPerMillionTokens;
+    this.modelRates = rates;
+    this.activeInputUsdPerMillion = rates.inputUsdPerMillionTokens;
+    this.activeOutputUsdPerMillion = rates.outputUsdPerMillionTokens;
     this.deadlineSignal = AbortSignal.timeout(this.limits.maxWallMs);
   }
 
@@ -35,20 +40,32 @@ export class GeminiInspectionBudget {
     this.countRequests++;
   }
 
+  useProvider(provider: 'vertex-ai' | 'ollama'): void {
+    this.activeProvider = provider;
+    if (provider === 'ollama') { this.activeInputUsdPerMillion = 0; this.activeOutputUsdPerMillion = 0; return; }
+    const configModel = this.modelRates;
+    this.activeInputUsdPerMillion = configModel.inputUsdPerMillionTokens;
+    this.activeOutputUsdPerMillion = configModel.outputUsdPerMillionTokens;
+  }
+
   beginGeneration(inputTokens: number, signal?: AbortSignal): void {
     this.check(signal);
     if (!Number.isSafeInteger(inputTokens) || inputTokens < 0 || inputTokens > this.limits.maxInputTokens - this.inputTokens) throw new Error('gemini_input_token_budget_exhausted');
     if (this.generationCalls >= this.limits.maxGenerationCalls + this.limits.maxRetries) throw new Error('gemini_generation_budget_exhausted');
-    const alreadyReservedOutput = this.outputReservations.reduce((sum, tokens) => sum + tokens, 0);
+    const alreadyReservedOutput = this.outputReservations.reduce((sum, item) => sum + item.tokens, 0);
     const projectedOutput = Math.min(this.limits.maxOutputTokens, this.limits.maxTotalOutputTokens - this.outputTokens - alreadyReservedOutput);
     if (projectedOutput < 256) throw new Error('gemini_output_token_budget_exhausted');
-    const projectedCost = ((this.inputTokens + inputTokens) * this.inputUsdPerMillion + (this.outputTokens + alreadyReservedOutput + projectedOutput) * this.outputUsdPerMillion) / 1_000_000;
+    const reservedOutputCost = this.outputReservations.reduce((sum, item) => sum + item.tokens * item.outputRate / 1_000_000, 0);
+    const knownCost = Object.values(this.providerCosts).reduce((sum, item) => sum + item.input + item.output, 0);
+    const projectedCost = knownCost + reservedOutputCost + (inputTokens * this.activeInputUsdPerMillion + projectedOutput * this.activeOutputUsdPerMillion) / 1_000_000;
     if (projectedCost > this.limits.maxEstimatedCostUsd) throw new Error('gemini_cost_budget_exhausted');
     this.inputTokens += inputTokens;
+    this.lastInputReservation = inputTokens;
+    this.providerCosts[this.activeProvider].input += inputTokens * this.activeInputUsdPerMillion / 1_000_000;
     this.generationCalls++;
     // Reserve the per-call maximum. A failed/timeout request may still be billable;
     // retain its reservation across retries instead of undercounting worst-case cost.
-    this.outputReservations.push(projectedOutput);
+    this.outputReservations.push({ tokens: projectedOutput, provider: this.activeProvider, outputRate: this.activeOutputUsdPerMillion });
   }
 
   beginRetry(): void {
@@ -58,9 +75,24 @@ export class GeminiInspectionBudget {
 
   recordOutput(tokens: number): void {
     const reservation = this.outputReservations.at(-1);
-    if (reservation === undefined || !Number.isSafeInteger(tokens) || tokens < 0 || tokens > reservation) throw new Error('gemini_output_token_budget_exhausted');
+    if (reservation === undefined || !Number.isSafeInteger(tokens) || tokens < 0 || tokens > reservation.tokens) throw new Error('gemini_output_token_budget_exhausted');
     this.outputReservations.pop();
     this.outputTokens += tokens;
+    this.providerCosts[reservation.provider].output += tokens * reservation.outputRate / 1_000_000;
+  }
+
+  reconcileInputUsage(actualTokens: number): void {
+    if (!Number.isSafeInteger(actualTokens) || actualTokens < 0) throw new Error('provider_input_usage_invalid');
+    if (actualTokens <= this.lastInputReservation) return;
+    const additional = actualTokens - this.lastInputReservation;
+    this.inputTokens += additional;
+    this.lastInputReservation = actualTokens;
+    this.providerCosts[this.activeProvider].input += additional * this.activeInputUsdPerMillion / 1_000_000;
+    if (this.inputTokens > this.limits.maxInputTokens) throw new Error('provider_input_token_budget_exhausted_after_reconciliation');
+    const reservedOutputCost = this.outputReservations.reduce((sum, item) => sum + item.tokens * item.outputRate / 1_000_000, 0);
+    const knownCost = Object.values(this.providerCosts).reduce((sum, item) => sum + item.input + item.output, 0);
+    const projectedCost = knownCost + reservedOutputCost;
+    if (projectedCost > this.limits.maxEstimatedCostUsd) throw new Error('provider_cost_budget_exhausted_after_reconciliation');
   }
 
   claimComplementary(signal?: AbortSignal): void {
@@ -69,17 +101,22 @@ export class GeminiInspectionBudget {
     this.complementary++;
   }
 
-  get maxOutputTokensPerCall(): number { return this.outputReservations.at(-1) ?? 0; }
+  get maxOutputTokensPerCall(): number { return this.outputReservations.at(-1)?.tokens ?? 0; }
   get generationLimitReached(): boolean { return this.generationCalls >= this.limits.maxGenerationCalls + this.limits.maxRetries; }
 
   snapshot() {
-    const reservedOutput = this.outputReservations.reduce((sum, tokens) => sum + tokens, 0);
-    const estimatedCostUsd = (this.inputTokens * this.inputUsdPerMillion + (this.outputTokens + reservedOutput) * this.outputUsdPerMillion) / 1_000_000;
+    const estimatedCostByProvider = { 'vertex-ai': this.providerCosts['vertex-ai'].input + this.providerCosts['vertex-ai'].output
+      + this.outputReservations.filter(item => item.provider === 'vertex-ai').reduce((sum, item) => sum + item.tokens * item.outputRate / 1_000_000, 0),
+    ollama: this.providerCosts.ollama.input + this.providerCosts.ollama.output };
+    const estimatedCostUsd = estimatedCostByProvider['vertex-ai'] + estimatedCostByProvider.ollama;
     return { elapsedMs: performance.now() - this.startedAt, countTokenRequests: this.countRequests, generationCalls: this.generationCalls, retryAttempts: this.retries,
       inputTokens: this.inputTokens, outputTokens: this.outputTokens, complementaryAnalyses: this.complementary, maxWallMs: this.limits.maxWallMs,
       maxInputTokens: this.limits.maxInputTokens, maxOutputTokensPerCall: this.limits.maxOutputTokens, maxTotalOutputTokens: this.limits.maxTotalOutputTokens,
       maxGenerationCalls: this.limits.maxGenerationCalls,
-      maxComplementaryAnalyses: this.limits.maxComplementaryAnalyses, estimatedCostUsd, maxEstimatedCostUsd: this.limits.maxEstimatedCostUsd,
-      inputUsdPerMillionTokens: this.inputUsdPerMillion, outputUsdPerMillionTokens: this.outputUsdPerMillion } satisfies AiBudgetSnapshot;
+      maxComplementaryAnalyses: this.limits.maxComplementaryAnalyses, estimatedCostUsd, estimatedCostByProvider, maxEstimatedCostUsd: this.limits.maxEstimatedCostUsd,
+      inputUsdPerMillionTokens: this.activeInputUsdPerMillion, outputUsdPerMillionTokens: this.activeOutputUsdPerMillion } satisfies AiBudgetSnapshot;
   }
 }
+
+/** Compatibility alias retained for existing HOM-004 callers. */
+export { AiInspectionBudget as GeminiInspectionBudget };

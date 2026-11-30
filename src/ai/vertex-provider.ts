@@ -1,8 +1,10 @@
 import { FunctionCallingConfigMode, GoogleGenAI, ThinkingLevel, type Content, type FunctionDeclaration, type Tool } from '@google/genai';
 import outputSchema from '../schemas/ai-analysis.schema.json' with { type: 'json' };
-import type { GeminiConfiguration, GeminiProvider, AiProviderRequest, AiProviderResponse } from './contracts.js';
+import type { GeminiConfiguration, AiProvider, AiProviderRequest, AiProviderResponse } from './contracts.js';
 import { validateGeminiConfiguration } from './contracts.js';
-import { INSTITUTIONAL_INSTRUCTIONS } from './prompt.js';
+import { loadInstitutionalInstructions } from './procedures.js';
+
+const INSTITUTIONAL_INSTRUCTIONS = loadInstitutionalInstructions().content;
 
 export const COMPLEMENTARY_TOOL_DECLARATION: FunctionDeclaration = {
   name: 'request_complementary_analysis',
@@ -24,8 +26,9 @@ function registeredTool(): Tool {
   return { functionDeclarations: [COMPLEMENTARY_TOOL_DECLARATION] };
 }
 
-export class VertexGeminiProvider implements GeminiProvider {
+export class VertexGeminiProvider implements AiProvider {
   readonly providerId = 'vertex-ai' as const;
+  readonly providerVersion = '@google/genai/3.6.1';
   private readonly client: GoogleGenAI;
   readonly configuration: Required<GeminiConfiguration>;
 
@@ -37,7 +40,9 @@ export class VertexGeminiProvider implements GeminiProvider {
 
   async countTokens(contents: Content[], toolsEnabled: boolean, signal: AbortSignal): Promise<number> {
     const response = await this.client.models.countTokens({ model: this.configuration.model, contents,
-      config: { systemInstruction: INSTITUTIONAL_INSTRUCTIONS, abortSignal: signal, ...(toolsEnabled ? { tools: [registeredTool()] } : {}) } });
+      config: { systemInstruction: INSTITUTIONAL_INSTRUCTIONS, abortSignal: signal,
+        generationConfig: { responseMimeType: 'application/json', responseJsonSchema: outputSchema, candidateCount: 1 },
+        ...(toolsEnabled ? { tools: [registeredTool()] } : {}) } });
     if (!Number.isSafeInteger(response.totalTokens) || response.totalTokens! < 0) throw new Error('vertex_token_count_invalid');
     return response.totalTokens!;
   }
@@ -52,6 +57,9 @@ export class VertexGeminiProvider implements GeminiProvider {
     const candidate = response.candidates?.[0];
     return { ...(response.text === undefined ? {} : { text: response.text }), functionCalls: response.functionCalls ?? [],
       ...(response.modelVersion === undefined ? {} : { modelVersion: response.modelVersion }), ...(response.usageMetadata === undefined ? {} : { usage: response.usageMetadata }),
-      ...(candidate?.content === undefined ? {} : { candidateContent: candidate.content }) };
+      ...(candidate?.content === undefined ? {} : { candidateContent: candidate.content }),
+      ...(response.usageMetadata?.promptTokenCount === undefined ? {} : { inputTokensUsed: response.usageMetadata.promptTokenCount }),
+      ...(response.usageMetadata?.candidatesTokenCount === undefined ? {} : { outputTokensUsed: response.usageMetadata.candidatesTokenCount + (response.usageMetadata.thoughtsTokenCount ?? 0) }),
+      providerVersion: this.providerVersion };
   }
 }

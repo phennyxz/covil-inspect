@@ -1,10 +1,11 @@
 import type { IngestionResult } from '../ingest.js';
 import { analyzeReadyObject, type LocalRound, type LocalRoundOptions } from '../deterministic/local-round.js';
 import { InspectionBudget } from '../deterministic/budget.js';
-import type { GeminiConfiguration, GeminiProvider, Hom004AnalysisResult } from './contracts.js';
+import type { AiProvider, GeminiConfiguration, Hom004AnalysisResult } from './contracts.js';
 import { DEFAULT_GEMINI_MODEL, validateGeminiConfiguration } from './contracts.js';
-import { GeminiInspectionBudget } from './budget.js';
+import { AiInspectionBudget } from './budget.js';
 import { inspectWithGemini } from './inspector.js';
+import { OllamaProvider, type OllamaConfiguration } from './ollama-provider.js';
 
 export interface Hom004PipelineResult {
   state: 'completed' | 'partial' | 'failed';
@@ -12,13 +13,15 @@ export interface Hom004PipelineResult {
   deterministicRound: LocalRound | null;
   contextualAnalysis: Hom004AnalysisResult | null;
   failure: string | null;
+  providerAttempts: Array<{ provider: 'vertex-ai' | 'ollama'; model: string; serverVersion?: string; modelDigest?: string; configurationSha256?: string; state: 'completed' | 'partial' | 'failed'; failure: string | null }>;
 }
 
 export interface Hom004PipelineInput {
   inspectionId: string;
   ingestion: IngestionResult;
   quarantineDirectory: string;
-  provider: GeminiProvider;
+  provider: AiProvider;
+  fallbackProvider?: AiProvider;
   configuration: GeminiConfiguration;
   deterministicOptions?: LocalRoundOptions;
   signal?: AbortSignal;
@@ -27,9 +30,9 @@ export interface Hom004PipelineInput {
 /** Fixed local HOM-002-ready -> HOM-003 -> Gemini order. It does not calculate a final verdict. */
 export async function runHom004Pipeline(input: Hom004PipelineInput): Promise<Hom004PipelineResult> {
   const config = validateGeminiConfiguration(input.configuration);
-  if (input.ingestion.status !== 'ready') return { state: 'failed', objectSha256: null, deterministicRound: null, contextualAnalysis: null, failure: 'hom002_ready_input_required' };
+  if (input.ingestion.status !== 'ready') return { state: 'failed', objectSha256: null, deterministicRound: null, contextualAnalysis: null, failure: 'hom002_ready_input_required', providerAttempts: [] };
   const startedAt = new Date().toISOString();
-  const aiBudget = new GeminiInspectionBudget(config);
+  const aiBudget = new AiInspectionBudget(config);
   const overallSignal = AbortSignal.any([...(input.signal ? [input.signal] : []), aiBudget.deadlineSignal]);
   let deterministicRound: LocalRound;
   try {
@@ -38,12 +41,57 @@ export async function runHom004Pipeline(input: Hom004PipelineInput): Promise<Hom
       budget: new InspectionBudget({ wallMs: Math.min(600_000, config.maxWallMs), configReadBytes: 2 * 1024 * 1024 * 1024, processes: 16, configEntries: 20_000 }),
     });
   } catch {
-    return { state: 'failed', objectSha256: input.ingestion.receipt.sha256, deterministicRound: null, contextualAnalysis: null, failure: 'hom003_deterministic_inspection_failed' };
+    return { state: 'failed', objectSha256: input.ingestion.receipt.sha256, deterministicRound: null, contextualAnalysis: null, failure: 'hom003_deterministic_inspection_failed', providerAttempts: [] };
   }
-  const contextualAnalysis = await inspectWithGemini({ inspectionId: input.inspectionId, ingestion: input.ingestion, deterministicRound,
+  let contextualAnalysis = await inspectWithGemini({ inspectionId: input.inspectionId, ingestion: input.ingestion, deterministicRound,
     provider: input.provider, configuration: config, budget: aiBudget, startedAt, signal: overallSignal });
+  const providerAttempts: Hom004PipelineResult['providerAttempts'] = [{ provider: input.provider.providerId, model: input.provider.modelId ?? config.model, state: contextualAnalysis.state, failure: contextualAnalysis.failure }];
+  const fallbackEligible = new Set(['provider_unavailable', 'provider_timeout', 'quota_exceeded', 'provider_request_failed', 'timeout_or_cancelled']);
+  let fallbackProvider = input.fallbackProvider;
+  let fallbackConfigurationMissing = false;
+  if (!fallbackProvider && process.env.COVIL_OLLAMA_EXPERIMENTAL === '1') {
+    try { fallbackProvider = ollamaProviderFromEnvironment(); fallbackConfigurationMissing = !fallbackProvider; }
+    catch { fallbackConfigurationMissing = true; }
+  }
+  if (contextualAnalysis.state === 'failed' && contextualAnalysis.failure && fallbackEligible.has(contextualAnalysis.failure) && !overallSignal.aborted) {
+    const primaryFailure = contextualAnalysis.failure;
+    if (!fallbackProvider) {
+      if (fallbackConfigurationMissing) providerAttempts.push({ provider: 'ollama', model: 'unconfigured', state: 'failed', failure: 'ollama_fallback_configuration_missing' });
+      return { state: contextualAnalysis.state, objectSha256: deterministicRound.objectSha256, deterministicRound, contextualAnalysis, failure: contextualAnalysis.failure, providerAttempts };
+    }
+    let identity: { serverVersion: string; model: string; digest: string } | undefined;
+    try {
+      if (fallbackProvider instanceof OllamaProvider) identity = await fallbackProvider.probeIdentity(overallSignal);
+      const fallbackResult = await inspectWithGemini({ inspectionId: input.inspectionId, ingestion: input.ingestion, deterministicRound,
+        provider: fallbackProvider, configuration: config, budget: aiBudget, startedAt, signal: overallSignal });
+      fallbackResult.limitations.push(`primary_provider_attempt_failed:${primaryFailure}`);
+      contextualAnalysis = fallbackResult;
+      providerAttempts.push({ provider: fallbackProvider.providerId, model: fallbackProvider.modelId ?? config.model,
+        ...(identity ? { serverVersion: identity.serverVersion, modelDigest: identity.digest } : {}),
+        ...(fallbackProvider.configurationFingerprint ? { configurationSha256: fallbackProvider.configurationFingerprint } : {}), state: fallbackResult.state, failure: fallbackResult.failure });
+    } catch {
+      providerAttempts.push({ provider: fallbackProvider.providerId, model: fallbackProvider.modelId ?? config.model,
+        ...(fallbackProvider.configurationFingerprint ? { configurationSha256: fallbackProvider.configurationFingerprint } : {}), state: 'failed', failure: 'fallback_identity_or_execution_failed' });
+    }
+  }
   return { state: contextualAnalysis.state, objectSha256: deterministicRound.objectSha256, deterministicRound, contextualAnalysis,
-    failure: contextualAnalysis.failure };
+    failure: contextualAnalysis.failure, providerAttempts };
+}
+
+/** Creates only an explicitly enabled local Ollama adapter; no model pull/install is attempted. */
+export function ollamaProviderFromEnvironment(env: NodeJS.ProcessEnv = process.env): OllamaProvider | undefined {
+  if (env.COVIL_OLLAMA_EXPERIMENTAL !== '1' || !env.COVIL_OLLAMA_MODEL) return undefined;
+  const integer = (key: string, fallback: number) => {
+    const raw = env[key];
+    if (raw === undefined) return fallback;
+    if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new TypeError(`invalid_${key.toLowerCase()}`);
+    return Number(raw);
+  };
+  const configuration: OllamaConfiguration = { model: env.COVIL_OLLAMA_MODEL,
+    ...(env.COVIL_OLLAMA_URL ? { baseUrl: env.COVIL_OLLAMA_URL } : {}), requestTimeoutMs: integer('COVIL_OLLAMA_TIMEOUT_MS', 600_000),
+    numCtx: integer('COVIL_OLLAMA_NUM_CTX', 4096), numThread: integer('COVIL_OLLAMA_NUM_THREAD', 2), numPredict: integer('COVIL_OLLAMA_NUM_PREDICT', 1024),
+    think: env.COVIL_OLLAMA_THINK === '1', keepAlive: integer('COVIL_OLLAMA_KEEP_ALIVE_SECONDS', 0) };
+  return new OllamaProvider(configuration);
 }
 
 /** Reads only non-secret operator settings; authentication remains Google Application Default Credentials. */
