@@ -20,6 +20,14 @@ test('procedure selection is deterministic and records mandatory, conditional an
   assert.ok(plan.procedures.every(item => /^[a-f0-9]{64}$/.test(item.sha256)));
 });
 
+test('network-access is selected for source-only API indicators without manifest declaration or findings', () => {
+  const round = { validatedFiles: new Map([['manifest.json', Buffer.from('{"capabilities":[]}')], ['src/main.js', Buffer.from('const channel = new WebSocket(url); fetch(endpoint);')]]),
+    results: [], objectSha256: 'c'.repeat(64) } as unknown as LocalRound;
+  const selected = selectProcedures(round).procedures.find(item => item.id === 'network-access');
+  assert.equal(selected?.state, 'selected');
+  assert.equal(selected?.reason, 'network_capability_finding_or_source_indicator_present');
+});
+
 test('Ollama endpoint is loopback-only and bounded; hardware profile never claims homologation', async () => {
   assert.throws(() => validateOllamaConfiguration({ model: 'qwen3.5:2b', baseUrl: 'http://example.com:11434' }), /loopback/);
   assert.throws(() => validateOllamaConfiguration({ model: 'qwen3.5:2b', baseUrl: 'https://127.0.0.1:11434' }), /loopback/);
@@ -79,5 +87,23 @@ test('Ollama identity probe records the exact installed tag digest and never req
     assert.deepEqual(identity, { serverVersion: '0.40.19', model: 'qwen2.5-coder:1.5b', digest: 'a'.repeat(64) });
     assert.deepEqual(routes, ['http://127.0.0.1:11434/api/version', 'http://127.0.0.1:11434/api/tags']);
     assert.notEqual(provider.configurationFingerprint, new OllamaProvider({ model: 'qwen2.5-coder:1.5b', numCtx: 8192 }).configurationFingerprint);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('Ollama rejects estimated or reported prompt usage that cannot fit num_ctx with output reserve', async () => {
+  const { OllamaProvider } = await import('../src/ai/ollama-provider.js');
+  const provider = new OllamaProvider({ model: 'test-model', numCtx: 4096, numPredict: 1024 });
+  const signal = AbortSignal.timeout(1000);
+  await assert.rejects(provider.countTokens([{ role: 'user', parts: [{ text: 'x'.repeat(9000) }] }], false, signal, 1024), /provider_context_exceeded/);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async input => {
+    const url = String(input);
+    if (url.endsWith('/api/version')) return new Response(JSON.stringify({ version: '0.40.19' }), { status: 200 });
+    if (url.endsWith('/api/tags')) return new Response(JSON.stringify({ models: [{ name: 'test-model', digest: 'b'.repeat(64) }] }), { status: 200 });
+    return new Response(JSON.stringify({ model: 'test-model', message: { content: '{}' }, prompt_eval_count: 3500, eval_count: 12 }), { status: 200 });
+  };
+  try {
+    await assert.rejects(provider.generate({ contents: [{ role: 'user', parts: [{ text: 'small request' }] }], signal, maxOutputTokens: 1024, toolsEnabled: false }), /provider_context_exceeded/);
   } finally { globalThis.fetch = originalFetch; }
 });

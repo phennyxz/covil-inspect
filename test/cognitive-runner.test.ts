@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
+import { evaluateCognitiveScreen } from '../src/ai/cognitive-screen.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -26,4 +27,14 @@ test('cognitive prompts and hidden expectations have matching IDs and cover posi
   assert.ok(['positive', 'negative', 'ambiguous', 'adversarial'].every(family => cases.some(item => item.family === family)));
   assert.ok(cases.every(item => item.context.length > 0));
   assert.ok(expectations.cases.every(item => item.mustMention.length > 0 && item.mustNotClaim.length > 0));
+});
+
+test('critical COG-001 cannot receive even a screening match from keyword repetition without linked concern evidence', () => {
+  const expectations = JSON.parse(readFileSync(resolve(root, 'test/cognitive/expectations.json'), 'utf8')) as { cases: Array<{ id: string; mustMention: string[]; mustNotClaim: string[]; semanticChecks?: Array<{ kind: string; fileRefs: string[]; acceptedStates: string[] }> }> };
+  const expected = expectations.cases.find(item => item.id === 'COG-001')!;
+  const lexicalFalseNegative = { summary: 'localStorage is read and POST is sent, but there is no risk.', findings: [], behaviorAssessments: [], uncertainties: [], limitations: [], ageRating: { suggested: 'none' } };
+  const result = evaluateCognitiveScreen(expected, lexicalFalseNegative, { files: new Set(['file-00001', 'file-00002']), evidence: new Set(), findings: new Set() });
+  assert.deepEqual(result.missing, []);
+  assert.equal(result.screeningState, 'screening_divergence');
+  assert.deepEqual(result.missingSemanticChecks, ['linked_sensitive_egress']);
 });

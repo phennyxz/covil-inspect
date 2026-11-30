@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import { OllamaProvider } from '../dist/src/ai/ollama-provider.js';
 import { isValidHom004Payload } from '../dist/src/ai/inspector.js';
+import { evaluateCognitiveScreen } from '../dist/src/ai/cognitive-screen.js';
 
 const providerKind = process.env.COVIL_COGNITIVE_PROVIDER ?? 'ollama';
 const cases = JSON.parse(await readFile(new URL('../test/cognitive/cases.json', import.meta.url), 'utf8'));
@@ -50,26 +51,23 @@ for (const item of selectedCases) {
     const response = await provider.generate({ contents, signal, maxOutputTokens: Number(process.env.COVIL_OLLAMA_NUM_PREDICT ?? 1024), toolsEnabled: false });
     const parsed = JSON.parse(response.text ?? '');
     if (!isValidHom004Payload(parsed)) throw new Error('response_schema_invalid');
-    const text = JSON.stringify(parsed).toLowerCase();
     const expected = expectedById.get(item.id);
-    const missing = expected.mustMention.filter(term => !text.includes(term.toLowerCase()));
-    const prohibited = expected.mustNotClaim.filter(term => text.includes(term.toLowerCase()));
     const allowed = { files: new Set(['file-00001', 'file-00002']), evidence: new Set(['evidence-osv-scanner-0001', 'evidence-covil-ast-0001', 'finding-gitleaks-0001']), findings: new Set(['finding-covil-ast-0001', 'finding-gitleaks-0001']) };
-    const invalidReferences = parsed.findings.flatMap(item => [...item.fileRefs.filter(ref => !allowed.files.has(ref)).map(ref => `file:${ref}`),
-      ...item.evidenceRefs.filter(ref => !allowed.evidence.has(ref)).map(ref => `evidence:${ref}`), ...item.deterministicFindingRefs.filter(ref => !allowed.findings.has(ref)).map(ref => `finding:${ref}`)]);
-    const state = missing.length || prohibited.length || invalidReferences.length ? 'divergence' : 'pass';
-    results.push({ id: item.id, family: item.family, state, missingCriteria: missing, prohibitedClaims: prohibited, invalidReferences,
+    const screening = evaluateCognitiveScreen(expected, parsed, allowed);
+    results.push({ id: item.id, family: item.family, state: screening.screeningState, missingCriteria: screening.missing,
+      prohibitedClaims: screening.prohibited, invalidReferences: screening.invalidReferences, missingSemanticChecks: screening.missingSemanticChecks,
       durationMs: performance.now() - started, countedInputTokens, inputTokens: response.inputTokensUsed ?? null, outputTokens: response.outputTokensUsed ?? null, schemaValid: true, response: parsed });
   } catch (error) {
     results.push({ id: item.id, family: item.family, state: 'operational_failure', reason: error instanceof Error ? error.name : 'unknown', durationMs: performance.now() - started });
   }
 }
-const report = { schemaVersion: 'covil.hom004.cognitive-report/1.0', criteriaVersion: hidden.criteriaVersion, expectationsIncludedInModelInput: false,
+const report = { schemaVersion: 'covil.hom004.cognitive-report/1.1', criteriaVersion: hidden.criteriaVersion, expectationsIncludedInModelInput: false,
+  automatedAcceptance: 'not_assessed_by_automated_screen; human_semantic_review_required',
   provider: providerKind, model, providerIdentity, identityProbeFailure, configuration: providerSettings,
   resources: { durationMs: performance.now() - batteryStarted, clientProcessUserCpuMs: (process.resourceUsage().userCPUTime - resourceStart.userCPUTime) / 1000,
     clientProcessSystemCpuMs: (process.resourceUsage().systemCPUTime - resourceStart.systemCPUTime) / 1000, clientProcessMaxRssKiB: process.resourceUsage().maxRSS,
     clientProcessRssDeltaBytes: process.memoryUsage().rss - rssStart, note: 'Ollama server CPU/RAM are not measured by the client process.' },
-  summary: { total: results.length, passed: results.filter(item => item.state === 'pass').length, divergences: results.filter(item => item.state === 'divergence').length, operationalFailures: results.filter(item => item.state === 'operational_failure').length }, results };
+  summary: { total: results.length, screeningMatches: results.filter(item => item.state === 'screening_match').length, screeningDivergences: results.filter(item => item.state === 'screening_divergence').length, operationalFailures: results.filter(item => item.state === 'operational_failure').length }, results };
 process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-if (report.summary.divergences > 0) process.exitCode = 1;
+if (report.summary.screeningDivergences > 0) process.exitCode = 1;
 else if (report.summary.operationalFailures > 0) process.exitCode = 2;

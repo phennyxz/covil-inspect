@@ -39,6 +39,7 @@ export interface BuiltAiContext {
   findingsOmitted: number;
   redactedFiles: number;
   procedurePlan: ReturnType<typeof selectProcedures>;
+  packageTextTransmissionAllowed: boolean;
 }
 
 const PRIVATE_KEY = /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/g;
@@ -163,10 +164,15 @@ export function buildAiContext(input: AiContextInput): BuiltAiContext {
   // Add complete files in relevance order; never cut a file silently.
   for (const file of files) {
     if (file.content === null) { contentOmittedBytes += file.bytes.length; continue; }
+    if (!canTransmitPackageText) {
+      fileByRef.get(file.ref)!.redactedText = '[WITHHELD_GITLEAKS_COVERAGE_OR_FINDING]';
+      contentOmittedBytes += file.bytes.length;
+      redactedFiles++;
+      continue;
+    }
     let text = file.content;
     let redactions = 0;
-    if (!canTransmitPackageText) { text = '[WITHHELD_GITLEAKS_COVERAGE_OR_FINDING]'; redactions++; }
-    else if (gitleaksPaths.has(file.path)) { text = '[REDACTED_FILE_WITH_GITLEAKS_FINDING]'; redactions++; }
+    if (gitleaksPaths.has(file.path)) { text = '[REDACTED_FILE_WITH_GITLEAKS_FINDING]'; redactions++; }
     else { const result = redactSensitiveText(text); text = result.text; redactions = result.redactions; }
     fileByRef.get(file.ref)!.redactedText = text;
     const candidate = { fileRef: file.ref, content: text };
@@ -193,9 +199,11 @@ export function buildAiContext(input: AiContextInput): BuiltAiContext {
   return { json, sha256: createHash('sha256').update(json).digest('hex'), files: files.map(file => {
     const content = contentMeta.get(file.ref);
     return { fileRef: file.ref, path: file.path, sha256: file.sha256, bytes: file.bytes.length, contentType: file.content === null ? 'binary' : 'text', contentIncluded: content !== undefined,
-      ...(content === undefined ? { contentOmissionReason: file.content === null ? 'binary_or_invalid_utf8' : 'context_budget' } : {}), redactionCount: content?.redactions ?? (gitleaksPaths.has(file.path) ? 1 : 0) };
+      ...(content === undefined ? { contentOmissionReason: file.content === null ? 'binary_or_invalid_utf8' : !canTransmitPackageText ? 'gitleaks_coverage_or_findings' : 'context_budget' } : {}),
+      redactionCount: content?.redactions ?? (!canTransmitPackageText || gitleaksPaths.has(file.path) ? 1 : 0) };
   }), fileByRef, evidenceRefs, deterministicFindingRefs, limitations, includedBytes: selectedBytes, omittedBytes: contentOmittedBytes,
-    findingsIncluded: input.round.results.reduce((sum, result) => sum + result.findings.length, 0), findingsOmitted: 0, redactedFiles, procedurePlan };
+    findingsIncluded: input.round.results.reduce((sum, result) => sum + result.findings.length, 0), findingsOmitted: 0, redactedFiles, procedurePlan,
+    packageTextTransmissionAllowed: canTransmitPackageText };
 }
 
 export function sanitizeModelText(value: string): string { return redactSensitiveText(value).text.slice(0, 12_000); }

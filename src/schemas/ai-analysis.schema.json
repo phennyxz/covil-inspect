@@ -1,12 +1,25 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://covil.example/schemas/hom-004-ai-analysis-v1.json",
+  "$id": "https://covil.example/schemas/hom-004-ai-analysis-v2.json",
   "title": "COVIL Inspect HOM-004 contextual analysis payload",
   "type": "object",
   "additionalProperties": false,
   "required": ["summary", "findings", "behaviorAssessments", "uncertainties", "limitations", "ageRating"],
   "properties": {
     "summary": { "type": "string", "minLength": 1, "maxLength": 12000 },
+    "procedureAssessments": {
+      "type": "array", "maxItems": 10,
+      "items": { "type": "object", "additionalProperties": false,
+        "required": ["procedureId", "state", "rationale", "fileRefs", "evidenceRefs"],
+        "properties": {
+          "procedureId": { "type": "string", "enum": ["general-analysis", "data-flow", "network-access", "capability-analysis", "code-obfuscation", "behavioral-analysis", "dependency-analysis", "secret-analysis", "age-rating", "consolidation"] },
+          "state": { "type": "string", "enum": ["addressed", "partial", "not_assessed"] },
+          "rationale": { "type": "string", "minLength": 1, "maxLength": 2000 },
+          "fileRefs": { "type": "array", "maxItems": 30, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 40 } },
+          "evidenceRefs": { "type": "array", "maxItems": 30, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 100 } }
+        }
+      }
+    },
     "findings": {
       "type": "array", "maxItems": 100,
       "items": {

@@ -100,11 +100,17 @@ export class OllamaProvider implements AiProvider {
     return { serverVersion, model: this.modelId, digest: found.digest };
   }
 
-  async countTokens(contents: Content[], toolsEnabled: boolean, signal: AbortSignal): Promise<number> {
+  async countTokens(contents: Content[], toolsEnabled: boolean, signal: AbortSignal, maxOutputTokens = this.configuration.numPredict): Promise<number> {
     if (signal.aborted) throw new Error('ollama_request_aborted');
-    const payload = { system: loadInstitutionalInstructions().content, messages: ollamaMessages(contents), schema: structuredOutputSchema(toolsEnabled), tools: toolsEnabled ? [toolSchema()] : [], options: this.configuration };
-    // Local tokenization is not queried remotely; conservative estimate includes schema and tool declarations.
-    return Math.ceil(Buffer.byteLength(JSON.stringify(payload), 'utf8') / 2);
+    const payload = { model: this.configuration.model, messages: [{ role: 'system', content: loadInstitutionalInstructions().content }, ...ollamaMessages(contents)],
+      stream: false, format: structuredOutputSchema(toolsEnabled), ...(toolsEnabled ? { tools: [toolSchema()] } : {}),
+      options: { num_ctx: this.configuration.numCtx, num_thread: this.configuration.numThread,
+        num_predict: Math.min(this.configuration.numPredict, maxOutputTokens), num_gpu: 0 }, keep_alive: this.configuration.keepAlive };
+    // Byte-based estimates are intentionally conservative; the runtime-reported prompt count is checked again after inference.
+    const estimatedInputTokens = Math.ceil(Buffer.byteLength(JSON.stringify(payload), 'utf8') / 2);
+    const outputReserve = Math.min(this.configuration.numPredict, maxOutputTokens);
+    if (estimatedInputTokens + outputReserve > this.configuration.numCtx) throw new Error('provider_context_exceeded');
+    return estimatedInputTokens;
   }
 
   async generate(request: AiProviderRequest): Promise<AiProviderResponse> {
@@ -122,7 +128,10 @@ export class OllamaProvider implements AiProvider {
           ...(this.configuration.think ? { think: true } : {}), keep_alive: this.configuration.keepAlive }) });
       if (!response.ok) throw Object.assign(new Error('ollama_provider_http_error'), { status: response.status });
       const result = await response.json() as { model?: string; message?: { content?: string; tool_calls?: Array<{ function?: { name?: string; arguments?: unknown } }> }; prompt_eval_count?: number; eval_count?: number };
-      if (!result.message || typeof result.message.content !== 'string' || result.message.content.length > 512 * 1024) throw new Error('ollama_response_invalid');
+      const outputReserve = Math.min(this.configuration.numPredict, request.maxOutputTokens);
+      if (!result.message || typeof result.message.content !== 'string' || result.message.content.length > 512 * 1024
+        || !Number.isSafeInteger(result.prompt_eval_count) || result.prompt_eval_count! < 0
+        || result.prompt_eval_count! + outputReserve > this.configuration.numCtx) throw new Error('provider_context_exceeded');
       let text = result.message.content;
       let structuredCalls: FunctionCall[] = [];
       try {

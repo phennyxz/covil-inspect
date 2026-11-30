@@ -23,4 +23,4 @@ const comparison = { schemaVersion: 'covil.hom004.cognitive-comparison/1.0', mod
   summary: report.summary, resources: report.resources ?? null })), reports };
 process.stdout.write(`${JSON.stringify(comparison, null, 2)}\n`);
 if (reports.some(report => report.summary?.operationalFailures > 0)) process.exitCode = 2;
-else if (reports.some(report => report.summary?.divergences > 0)) process.exitCode = 1;
+else if (reports.some(report => report.summary?.screeningDivergences > 0)) process.exitCode = 1;

@@ -23,7 +23,10 @@ export function selectProcedures(round: LocalRound): ProcedurePlan {
   const paths = [...round.validatedFiles.keys()];
   const hasCode = paths.some(path => /\.(?:js|mjs|cjs|ts|tsx|jsx|py|go|rs|java|kt|c|cc|cpp|h|hpp|php|rb|swift|sh|html?)$/i.test(path));
   const hasDependency = paths.some(path => /(?:package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.(?:toml|lock)|go\.(?:mod|sum)|requirements\.txt|Pipfile\.lock|pom\.xml|build\.gradle|composer\.(?:json|lock))/i.test(path));
-  const networkSignal = round.results.some(result => result.findings.some(finding => /network|url|http|socket|fetch/i.test(`${finding.kind} ${finding.value}`))) || /network|http|fetch|socket/i.test(JSON.stringify(round.validatedFiles.get('manifest.json')?.toString('utf8') ?? ''));
+  const networkSignal = round.results.some(result => result.findings.some(finding => /network|url|http|socket|fetch|websocket|sendbeacon|eventsource/i.test(`${finding.kind} ${finding.value}`)))
+    || /network|https?|wss?|fetch\s*\(|websocket|xmlhttprequest|eventsource|sendbeacon|axios|(?:node:)?(?:http|https|net|tls)|socket/i.test(round.validatedFiles.get('manifest.json')?.toString('utf8') ?? '')
+    || [...round.validatedFiles].some(([path, bytes]) => /\.(?:js|mjs|cjs|ts|tsx|jsx|py|go|rs|java|kt|c|cc|cpp|h|hpp|php|rb|swift)$/i.test(path)
+      && /\b(?:fetch\s*\(|WebSocket\b|XMLHttpRequest\b|EventSource\b|sendBeacon\s*\(|axios\s*\(|(?:node:)?(?:http|https|net|tls)\b|socket\b|https?:\/\/|wss?:\/\/)/i.test(bytes.toString('utf8')));
   const dependencySignal = hasDependency || round.results.some(result => ['osv-scanner', 'retirejs'].includes(result.inspector) && (result.findings.length > 0 || result.coverage.examined > 0));
   const selected = new Set(['general-analysis', 'capability-analysis', 'behavioral-analysis', 'secret-analysis', 'age-rating', 'consolidation']);
   const reasons = new Map<string, string>([
@@ -32,7 +35,7 @@ export function selectProcedures(round: LocalRound): ProcedurePlan {
     ['age-rating', 'required_to_record_indicators_or_insufficient_context'], ['consolidation', 'required_to_preserve_cross-inspector_evidence'],
   ]);
   if (hasCode) { for (const id of ['data-flow', 'code-obfuscation']) selected.add(id); reasons.set('data-flow', 'source_files_present'); reasons.set('code-obfuscation', 'source_files_present'); }
-  if (networkSignal) { selected.add('network-access'); reasons.set('network-access', 'network_capability_or_finding_present'); }
+  if (networkSignal) { selected.add('network-access'); reasons.set('network-access', 'network_capability_finding_or_source_indicator_present'); }
   if (dependencySignal) { selected.add('dependency-analysis'); reasons.set('dependency-analysis', 'dependency_manifest_or_inspector_coverage_present'); }
   const groupId = 'group-001';
   const procedures = loaded.map(item => {

@@ -3,9 +3,9 @@ import type { Content, FunctionCall, GenerateContentResponseUsageMetadata } from
 import type { InspectorId, InspectorResult } from '../deterministic/contracts.js';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
-export const HOM004_RESULT_SCHEMA_VERSION = 'covil.hom004.analysis/1.1';
+export const HOM004_RESULT_SCHEMA_VERSION = 'covil.hom004.analysis/1.2';
 export const HOM004_POLICY_VERSION = 'covil-inspection-policy/1.0';
-export const HOM004_PROMPT_VERSION = 'covil-hom004-contextual-inspector/1.1';
+export const HOM004_PROMPT_VERSION = 'covil-hom004-contextual-inspector/1.2';
 
 export interface GeminiConfiguration {
   project: string;
@@ -104,7 +104,7 @@ export interface AiProvider {
   readonly providerVersion?: string | undefined;
   readonly modelDigest?: string | undefined;
   prepare?(signal: AbortSignal): Promise<void>;
-  countTokens(contents: Content[], toolsEnabled: boolean, signal: AbortSignal): Promise<number>;
+  countTokens(contents: Content[], toolsEnabled: boolean, signal: AbortSignal, maxOutputTokens?: number): Promise<number>;
   generate(request: AiProviderRequest): Promise<AiProviderResponse>;
 }
 
@@ -146,7 +146,7 @@ export interface Hom004AnalysisResult {
   failure: string | null;
   summary: string;
   deterministicResults: InspectorResult[];
-  context: { sha256: string; instructionsVersion: string; instructionsSha256: string; procedures: Array<{ id: string; version: string; sha256: string; groupId: string | null; state: 'executed' | 'omitted' | 'incomplete'; reason: string }>; includedFiles: number; omittedFiles: number; includedBytes: number; omittedBytes: number; deterministicFindingsIncluded: number; deterministicFindingsOmitted: number; redactedFiles: number; limitations: string[] };
+  context: { sha256: string; instructionsVersion: string; instructionsSha256: string; procedures: Array<{ id: string; version: string; sha256: string; groupId: string | null; instructionState: 'delivered' | 'selected_not_confirmed' | 'omitted'; modelReportedCoverage: 'addressed' | 'partial' | 'not_assessed' | 'not_reported' | 'not_applicable'; rationale: string | null; fileRefs: string[]; evidenceRefs: string[]; reason: string }>; includedFiles: number; omittedFiles: number; includedBytes: number; omittedBytes: number; deterministicFindingsIncluded: number; deterministicFindingsOmitted: number; redactedFiles: number; limitations: string[] };
   findings: Hom004Finding[];
   behaviorAssessments: Array<{ topic: string; state: 'consistent' | 'concern' | 'unresolved' | 'not_applicable'; summary: string; fileRefs: string[]; evidenceRefs: string[] }>;
   uncertainties: string[];

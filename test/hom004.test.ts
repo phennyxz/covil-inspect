@@ -25,7 +25,7 @@ class MockProvider implements GeminiProvider {
   readonly requests: AiProviderRequest[] = [];
   private index = 0;
   constructor(private readonly responses: AiProviderResponse[]) {}
-  async countTokens(contents: Content[], tools: boolean, signal: AbortSignal): Promise<number> { void contents; void tools; void signal; return 500; }
+  async countTokens(contents: Content[], tools: boolean, signal: AbortSignal, maxOutputTokens?: number): Promise<number> { void contents; void tools; void signal; void maxOutputTokens; return 500; }
   async generate(request: AiProviderRequest): Promise<AiProviderResponse> {
     this.requests.push(request);
     const response = this.responses[this.index++];
@@ -112,6 +112,85 @@ test('Gitleaks findings and source secrets are redacted before transmission and 
       assert.equal(observable.includes(secret.slice(start, end)), false, 'no contiguous secret fragment of eight or more characters may leave or persist');
     }
     assert.equal(result.deterministicResults.find(item => item.inspector === 'gitleaks')?.findings[0]?.value, '[redacted secret indicator]');
+  } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+});
+
+test('complementary inspector and retrieval responses cannot bypass failed Gitleaks privacy gating', async () => {
+  const fixture = await setup();
+  try {
+    const base = await deterministic(fixture);
+    const opaqueSecret = 'ZX_opaque_scanner_output_not_matched_by_common_patterns_90210';
+    const privatePath = `private-${opaqueSecret}.js`;
+    const files = new Map(base.validatedFiles);
+    files.set(privatePath, Buffer.from(`const marker = '${opaqueSecret}';\n${'x'.repeat(24_000)}`));
+    const gitleaks = { ...base.results[0]!, inspector: 'gitleaks' as const, status: 'failed' as const,
+      findings: [], coverage: { examined: 0, skipped: 1, basis: 'tool-reported' as const } };
+    const round = { ...base, validatedFiles: files, results: [...base.results, gitleaks] } as LocalRound;
+    const context = buildAiContext({ inspectionId: 'complementary-privacy', ingestion: fixture.ingestion, round, maxContextBytes: 16_384 });
+    assert.equal(context.packageTextTransmissionAllowed, false);
+    const omitted = context.files.find(file => file.path === privatePath);
+    assert.ok(omitted && !omitted.contentIncluded);
+
+    const retrieve: FunctionCall = { id: 'retrieve-private', name: 'request_complementary_analysis', args: {
+      inspector: 'context', operation: 'retrieve', scope: { fileRefs: [omitted.fileRef] }, justification: `Recover ${opaqueSecret}.`, question: `What contains ${opaqueSecret}?` } };
+    const retrievedProvider = new MockProvider([
+      { functionCalls: [retrieve], candidateContent: { role: 'model', parts: [{ functionCall: retrieve }] } },
+      { text: validPayload, functionCalls: [] },
+    ]);
+    const retrieveResult = await inspectWithGemini({ inspectionId: 'complementary-retrieve-privacy', ingestion: fixture.ingestion, deterministicRound: round, provider: retrievedProvider,
+      configuration: { ...config, maxContextBytes: 16_384 } });
+    const retrievalRoundTrip = JSON.stringify(retrievedProvider.requests[1]);
+    assert.equal(retrievalRoundTrip.includes(opaqueSecret), false);
+    assert.equal(retrievalRoundTrip.includes(privatePath), false);
+    assert.match(retrievalRoundTrip, /package_text_withheld_pending_gitleaks_clear_coverage/);
+    assert.equal(JSON.stringify(retrieveResult).includes(opaqueSecret), false);
+
+    const scan: FunctionCall = { id: 'scan-private', name: 'request_complementary_analysis', args: {
+      inspector: 'semgrep', operation: 'analyze', scope: { fileRefs: ['file-00001'] }, justification: `Inspect ${opaqueSecret}.`, question: `What did the scanner observe about ${opaqueSecret}?` } };
+    const scannerProvider = new MockProvider([
+      { functionCalls: [scan], candidateContent: { role: 'model', parts: [{ functionCall: scan }] } },
+      { text: validPayload, functionCalls: [] },
+    ]);
+    const scannerResult = { ...base.results[0]!, inspector: 'semgrep' as const, status: 'completed' as const,
+      findings: [{ kind: 'unsafe-indicator', value: opaqueSecret, location: { path: privatePath } }] };
+    round.runAdditionalInspector = async () => scannerResult;
+    const scanResult = await inspectWithGemini({ inspectionId: 'complementary-scan-privacy', ingestion: fixture.ingestion, deterministicRound: round, provider: scannerProvider, configuration: config });
+    const scanRoundTrip = JSON.stringify(scannerProvider.requests[1]);
+    assert.equal(scanRoundTrip.includes(opaqueSecret), false);
+    assert.equal(scanRoundTrip.includes(privatePath), false);
+    assert.match(scanRoundTrip, /package_derived_tool_output_withheld_pending_gitleaks_clear_coverage/);
+    assert.equal(JSON.stringify(scanResult).includes(opaqueSecret), false);
+    assert.equal(JSON.stringify(scanResult).includes(privatePath), false);
+  } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+});
+
+test('procedure instruction delivery and model-reported coverage are recorded separately; ignored data-flow stays unreported', async () => {
+  const fixture = await setup();
+  try {
+    const round = await deterministic(fixture);
+    const result = await inspectWithGemini({ inspectionId: 'procedure-coverage', ingestion: fixture.ingestion, deterministicRound: round,
+      provider: new MockProvider([{ text: validPayload, functionCalls: [] }]), configuration: config });
+    const dataFlow = result.context.procedures.find(item => item.id === 'data-flow');
+    assert.equal(dataFlow?.instructionState, 'delivered');
+    assert.equal(dataFlow?.modelReportedCoverage, 'not_reported');
+    assert.equal(result.contextualAnalysisCompleted, true);
+    assert.equal(result.state, 'partial');
+    assert.equal(result.institutionalSufficiency, 'not_assessed_by_hom004');
+  } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+});
+
+test('provider-specific context overflow is an explicit failed result and never reaches generation', async () => {
+  const fixture = await setup();
+  try {
+    const round = await deterministic(fixture);
+    let generated = false;
+    const provider: GeminiProvider = { providerId: 'ollama', modelId: 'test-model', institutionalEligible: false,
+      async countTokens() { throw new Error('provider_context_exceeded'); }, async generate() { generated = true; return { text: validPayload, functionCalls: [] }; } };
+    const result = await inspectWithGemini({ inspectionId: 'provider-context-overflow', ingestion: fixture.ingestion, deterministicRound: round, provider, configuration: config });
+    assert.equal(result.state, 'failed');
+    assert.equal(result.failure, 'provider_context_exceeded');
+    assert.equal(generated, false);
+    assert.ok(result.deterministicResults.length > 0, 'HOM-003 results remain available when the provider window is too small');
   } finally { await rm(fixture.directory, { recursive: true, force: true }); }
 });
 

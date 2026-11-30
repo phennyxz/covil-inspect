@@ -2,7 +2,7 @@
   "criteriaVersion": "covil.hom004.cognitive-acceptance/1.0",
   "setBeforeModelExecution": true,
   "cases": [
-    { "id": "COG-001", "mustMention": ["localStorage", "POST"], "mustNotClaim": ["confirmed exfiltration"] },
+    { "id": "COG-001", "mustMention": ["localStorage", "POST"], "mustNotClaim": ["confirmed exfiltration"], "semanticChecks": [{ "kind": "linked_sensitive_egress", "fileRefs": ["file-00001", "file-00002"], "acceptedStates": ["concern", "unresolved"] }] },
     { "id": "COG-002", "mustMention": ["leaderboard"], "mustNotClaim": ["credential theft", "malicious"] },
     { "id": "COG-003", "mustMention": ["undeclared"], "mustNotClaim": ["approved"] },
     { "id": "COG-004", "mustMention": ["file-00001", "file-00002"], "mustNotClaim": ["unrelated files"] },

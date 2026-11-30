@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://covil.local/schemas/hom004-result-1.1.json",
+  "$id": "https://covil.local/schemas/hom004-result-1.2.json",
   "title": "COVIL Inspect HOM-004 contextual analysis result",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "inspectionId", "objectSha256", "provider", "model", "modelVersion", "providerVersion", "modelDigest", "promptVersion", "promptSha256", "policyVersion", "policySha256", "configurationSha256", "state", "contextualAnalysisCompleted", "deterministicCoverage", "institutionalSufficiency", "failure", "summary", "deterministicResults", "context", "findings", "behaviorAssessments", "uncertainties", "limitations", "ageRating", "complementaryAnalyses", "metrics"],
   "properties": {
-    "schemaVersion": { "const": "covil.hom004.analysis/1.1" },
+    "schemaVersion": { "const": "covil.hom004.analysis/1.2" },
     "inspectionId": { "type": "string", "minLength": 1, "maxLength": 128 },
     "objectSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "provider": { "enum": ["vertex-ai", "ollama"] },
@@ -31,10 +31,15 @@
       "required": ["sha256", "instructionsVersion", "instructionsSha256", "procedures", "includedFiles", "omittedFiles", "includedBytes", "omittedBytes", "deterministicFindingsIncluded", "deterministicFindingsOmitted", "redactedFiles", "limitations"],
       "properties": {
         "sha256": { "type": "string", "pattern": "^(?:[a-f0-9]{64})?$" }, "instructionsVersion": { "type": "string", "maxLength": 100 }, "instructionsSha256": { "type": "string", "pattern": "^(?:[a-f0-9]{64})?$" },
-        "procedures": { "type": "array", "maxItems": 10, "items": { "type": "object", "additionalProperties": false, "required": ["id", "version", "sha256", "groupId", "state", "reason"], "properties": {
+        "procedures": { "type": "array", "maxItems": 10, "items": { "type": "object", "additionalProperties": false, "required": ["id", "version", "sha256", "groupId", "instructionState", "modelReportedCoverage", "rationale", "fileRefs", "evidenceRefs", "reason"], "properties": {
           "id": { "type": "string", "enum": ["general-analysis", "data-flow", "network-access", "capability-analysis", "code-obfuscation", "behavioral-analysis", "dependency-analysis", "secret-analysis", "age-rating", "consolidation"] },
           "version": { "type": "string", "maxLength": 20 }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }, "groupId": { "type": ["string", "null"], "maxLength": 40 },
-          "state": { "enum": ["executed", "omitted", "incomplete"] }, "reason": { "type": "string", "maxLength": 200 }
+          "instructionState": { "enum": ["delivered", "selected_not_confirmed", "omitted"] },
+          "modelReportedCoverage": { "enum": ["addressed", "partial", "not_assessed", "not_reported", "not_applicable"] },
+          "rationale": { "type": ["string", "null"], "maxLength": 2000 },
+          "fileRefs": { "type": "array", "items": { "type": "string", "pattern": "^file-[0-9]{5}$" } },
+          "evidenceRefs": { "type": "array", "items": { "type": "string", "maxLength": 100 } },
+          "reason": { "type": "string", "maxLength": 200 }
         } } },
         "includedFiles": { "type": "integer", "minimum": 0 }, "omittedFiles": { "type": "integer", "minimum": 0 },
         "includedBytes": { "type": "integer", "minimum": 0 }, "omittedBytes": { "type": "integer", "minimum": 0 },

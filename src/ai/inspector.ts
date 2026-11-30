@@ -38,6 +38,7 @@ function isTransientFailure(error: unknown): boolean {
 }
 
 function failureCode(error: unknown, signal: AbortSignal): string {
+  if (error instanceof Error && error.message === 'provider_context_exceeded') return 'provider_context_exceeded';
   if (signal.aborted) return 'timeout_or_cancelled';
   const status = statusCode(error);
   if (status === 401 || status === 403) return 'authentication_failed';
@@ -68,6 +69,17 @@ function parseComplementaryCall(call: FunctionCall): { request: ComplementaryReq
   if (!inspectors.includes(inspector as InspectorId | 'context') || (operation !== 'analyze' && operation !== 'retrieve')) return { request: null, reason: 'operation_not_registered' };
   if ((inspector === 'context' && operation !== 'retrieve') || (inspector !== 'context' && operation !== 'analyze')) return { request: null, reason: 'operation_not_registered' };
   return { request: { inspector: inspector as InspectorId | 'context', operation, fileRefs: [...scopeRecord.fileRefs] as string[], justification: sanitizeModelText(justification), question: sanitizeModelText(question) } };
+}
+
+function safeToolCallHistory(calls: FunctionCall[], packageTextAllowed: boolean): Content {
+  return { role: 'model', parts: calls.map(call => {
+    const parsed = parseComplementaryCall(call);
+    const request = parsed.request;
+    const args = request ? { inspector: request.inspector, operation: request.operation, scope: { fileRefs: request.fileRefs },
+      justification: packageTextAllowed ? request.justification : '[withheld pending complete clear Gitleaks coverage]',
+      question: packageTextAllowed ? request.question : '[withheld pending complete clear Gitleaks coverage]' } : {};
+    return { functionCall: { ...(call.id ? { id: call.id } : {}), name: call.name ?? 'unknown_function', args } };
+  }) };
 }
 
 function lineCount(bytes: Buffer): number | null {
@@ -101,6 +113,18 @@ function validateReferences(payload: Record<string, unknown>, context: BuiltAiCo
   for (const assessment of behaviors) {
     if ((assessment.fileRefs as string[]).some(ref => !context.fileByRef.has(ref)) || (assessment.evidenceRefs as string[]).some(ref => !context.evidenceRefs.has(ref))) throw new Error('model_reference_not_found');
     if (assessment.state === 'concern' && (assessment.fileRefs as string[]).length + (assessment.evidenceRefs as string[]).length === 0) throw new Error('model_concern_without_verifiable_reference');
+  }
+  const procedureAssessments = (payload.procedureAssessments ?? []) as Array<Record<string, unknown>>;
+  const selectedProcedureIds = new Set(context.procedurePlan.procedures.filter(item => item.state === 'selected').map(item => item.id));
+  const seenProcedures = new Set<string>();
+  for (const assessment of procedureAssessments) {
+    const id = assessment.procedureId as string;
+    const fileRefs = assessment.fileRefs as string[];
+    const evidenceRefs = assessment.evidenceRefs as string[];
+    if (!selectedProcedureIds.has(id) || seenProcedures.has(id)) throw new Error('model_procedure_assessment_not_selected_or_duplicate');
+    seenProcedures.add(id);
+    if (fileRefs.some(ref => !context.fileByRef.has(ref)) || evidenceRefs.some(ref => !context.evidenceRefs.has(ref))) throw new Error('model_reference_not_found');
+    if (assessment.state === 'addressed' && fileRefs.length + evidenceRefs.length === 0) throw new Error('model_procedure_coverage_without_evidence');
   }
   const rating = payload.ageRating as Record<string, unknown>;
   if (rating.suggested !== 'none' && ((rating.descriptors as string[]).length === 0 || (!findings.some(item => (item.fileRefs as string[]).length + (item.evidenceRefs as string[]).length > 0) && behaviors.length === 0))) throw new Error('unsupported_age_rating_suggestion');
@@ -148,7 +172,21 @@ function configurationHash(config: Required<GeminiConfiguration>, provider: AiPr
     maxComplementaryAnalyses: config.maxComplementaryAnalyses, maxContextBytes: config.maxContextBytes, maxEstimatedCostUsd: config.maxEstimatedCostUsd }));
 }
 
-function makeBaseResult(input: { inspectionId: string; objectSha256: string; config: Required<GeminiConfiguration>; context: BuiltAiContext | null; procedurePlan: ProcedurePlan | null; budget: AiInspectionBudget; startedAt: string; failure: string; deterministicResults: InspectorResult[]; provider: AiProvider; modelVersion?: string }): Hom004AnalysisResult {
+function procedureRows(plan: ProcedurePlan | null, delivered: boolean, payload?: Record<string, unknown>): Hom004AnalysisResult['context']['procedures'] {
+  const reports = (payload?.procedureAssessments ?? []) as Array<Record<string, unknown>>;
+  const byId = new Map(reports.map(item => [item.procedureId as string, item]));
+  return (plan?.procedures ?? []).map(item => {
+    const selected = item.state === 'selected';
+    const report = byId.get(item.id);
+    return { id: item.id, version: item.version, sha256: item.sha256, groupId: item.groupId,
+      instructionState: selected ? delivered ? 'delivered' as const : 'selected_not_confirmed' as const : 'omitted' as const,
+      modelReportedCoverage: !selected ? 'not_applicable' as const : (report?.state as 'addressed' | 'partial' | 'not_assessed' | undefined) ?? 'not_reported' as const,
+      rationale: typeof report?.rationale === 'string' ? sanitizeModelText(report.rationale) : null,
+      fileRefs: (report?.fileRefs as string[] | undefined) ?? [], evidenceRefs: (report?.evidenceRefs as string[] | undefined) ?? [], reason: item.reason };
+  });
+}
+
+function makeBaseResult(input: { inspectionId: string; objectSha256: string; config: Required<GeminiConfiguration>; context: BuiltAiContext | null; procedurePlan: ProcedurePlan | null; budget: AiInspectionBudget; startedAt: string; failure: string; deterministicResults: InspectorResult[]; provider: AiProvider; instructionsDelivered: boolean; modelVersion?: string }): Hom004AnalysisResult {
   const now = new Date().toISOString();
   const emptyAge = { suggested: 'none' as const, descriptors: [], justification: 'No validated model result is available.', confidence: 0 };
   return { schemaVersion: HOM004_RESULT_SCHEMA_VERSION, inspectionId: input.inspectionId, objectSha256: input.objectSha256, provider: input.provider.providerId, model: input.provider.modelId ?? input.config.model,
@@ -158,8 +196,7 @@ function makeBaseResult(input: { inspectionId: string; objectSha256: string; con
     deterministicCoverage: deterministicCoverage(input.deterministicResults), institutionalSufficiency: 'not_assessed_by_hom004',
     failure: input.failure, summary: 'Contextual analysis did not complete.', deterministicResults: input.deterministicResults,
     context: { sha256: input.context?.sha256 ?? '', instructionsVersion: input.context?.procedurePlan.instructionsVersion ?? input.procedurePlan?.instructionsVersion ?? 'unavailable', instructionsSha256: input.context?.procedurePlan.instructionsSha256 ?? input.procedurePlan?.instructionsSha256 ?? '',
-      procedures: (input.context?.procedurePlan.procedures ?? input.procedurePlan?.procedures ?? []).map(item => ({ id: item.id, version: item.version, sha256: item.sha256, groupId: item.groupId,
-        state: item.state === 'omitted' ? 'omitted' as const : 'incomplete' as const, reason: item.reason })),
+      procedures: procedureRows(input.context?.procedurePlan ?? input.procedurePlan, input.instructionsDelivered),
       includedFiles: input.context?.files.filter(file => file.contentIncluded).length ?? 0,
       omittedFiles: input.context?.files.filter(file => !file.contentIncluded).length ?? 0, includedBytes: input.context?.includedBytes ?? 0,
       omittedBytes: input.context?.omittedBytes ?? 0, deterministicFindingsIncluded: input.context?.findingsIncluded ?? 0,
@@ -210,6 +247,7 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
   let context: BuiltAiContext | null = null;
   let procedurePlan: ProcedurePlan | null = null;
   let modelVersion: string | undefined;
+  let instructionsDelivered = false;
   const records: ComplementaryRecord[] = [];
   let retrievedBytesTotal = 0;
   try {
@@ -235,7 +273,7 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
         budget.beginTokenCount(overallSignal);
         try {
           const toolsEnabled = budget.snapshot().complementaryAnalyses < config.maxComplementaryAnalyses;
-          const tokenCount = await input.provider.countTokens(contents, toolsEnabled, overallSignal);
+          const tokenCount = await input.provider.countTokens(contents, toolsEnabled, overallSignal, budget.maxOutputTokensPerCall);
           budget.beginGeneration(tokenCount, overallSignal);
           response = await input.provider.generate({ contents, signal: overallSignal, maxOutputTokens: budget.maxOutputTokensPerCall,
             toolsEnabled });
@@ -257,6 +295,7 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
         }
       }
       if (!response) break;
+      instructionsDelivered = true;
       modelVersion = response.modelVersion ?? modelVersion;
       if (response.inputTokensUsed !== undefined) {
         try { budget.reconcileInputUsage(response.inputTokensUsed); } catch { failure = 'provider_input_token_budget_exhausted'; break; }
@@ -265,7 +304,7 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
       const calls = response.functionCalls;
       if (calls.length > 0) {
         if (!response.candidateContent) { failure = 'function_call_response_missing_content'; break; }
-        contents.push(response.candidateContent);
+        contents.push(safeToolCallHistory(calls, context.packageTextTransmissionAllowed));
         const responseParts: Part[] = [];
         for (const call of calls) {
           const parsed = parseComplementaryCall(call);
@@ -275,7 +314,8 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
             toolResult = { state: 'refused', reason: parsed.reason ?? 'invalid_tool_call' };
           } else {
             const request = parsed.request;
-            const record: ComplementaryRecord = { ...request, state: 'accepted' };
+            const record: ComplementaryRecord = { ...request,
+              ...(!context.packageTextTransmissionAllowed ? { justification: '[withheld pending complete clear Gitleaks coverage]', question: '[withheld pending complete clear Gitleaks coverage]' } : {}), state: 'accepted' };
             records.push(record);
             const key = `${request.inspector}:${request.operation}:${[...request.fileRefs].sort().join(',')}`;
             if (seenRequests.has(key)) { record.state = 'refused'; record.reason = 'duplicate_request'; toolResult = { state: 'refused', reason: record.reason }; }
@@ -295,11 +335,15 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
                     const bytes = Buffer.byteLength(file.redactedText);
                     if (bytes > MAX_RETRIEVAL_BYTES_PER_OPERATION || bytes > MAX_RETRIEVAL_BYTES_TOTAL - retrievedBytesTotal) return { fileRef: ref, state: 'omitted', reason: 'retrieval_byte_budget_exhausted' };
                     retrievedBytesTotal += bytes;
-                    return { fileRef: ref, path: file.path, state: 'retrieved', content: file.redactedText };
+                    return context!.packageTextTransmissionAllowed
+                      ? { fileRef: ref, path: file.path, state: 'retrieved', content: file.redactedText }
+                      : { fileRef: ref, state: 'omitted', reason: 'package_text_withheld_pending_gitleaks_clear_coverage' };
                   });
                   record.state = chunks.some(chunk => chunk.state === 'omitted') ? 'partial' : 'completed';
                   record.resultSummary = { retrievedFiles: chunks.filter(chunk => chunk.state === 'retrieved').length, omittedFiles: chunks.filter(chunk => chunk.state === 'omitted').length };
-                  toolResult = { state: record.state, justification: request.justification, question: request.question, files: chunks };
+                  toolResult = context!.packageTextTransmissionAllowed
+                    ? { state: record.state, justification: request.justification, question: request.question, files: chunks }
+                    : { state: 'partial', reason: 'package_text_withheld_pending_gitleaks_clear_coverage', files: chunks.map(chunk => ({ fileRef: chunk.fileRef, state: 'omitted', reason: 'package_text_withheld_pending_gitleaks_clear_coverage' })) };
                 } else {
                   if (request.inspector === 'context' || request.operation !== 'analyze') throw new Error('operation_not_authorized');
                   const inspector = request.inspector as InspectorId;
@@ -309,9 +353,17 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
                   const result = await input.deterministicRound.runAdditionalInspector(inspector, paths);
                   if (result.inspector !== inspector || result.inputSha256 !== input.deterministicRound.objectSha256 || result.status === 'failed') throw new Error('additional_inspector_failed');
                   record.state = result.status === 'completed' ? 'completed' : 'partial';
-                  record.resultSummary = { inspector: result.inspector, version: result.version, state: result.status, findings: result.findings.length,
-                    coverage: result.coverage, limitations: result.limitations, evidence: result.evidence.map(item => item.sha256) };
-                  toolResult = { state: record.state, question: request.question, result: summarizeComplementaryResult(result) };
+                  record.resultSummary = context!.packageTextTransmissionAllowed
+                    ? { inspector: result.inspector, version: result.version, state: result.status, findings: result.findings.length,
+                      coverage: result.coverage, limitations: result.limitations, evidence: result.evidence.map(item => item.sha256) }
+                    : { inspector: result.inspector, version: result.version, state: result.status, findingCount: result.findings.length,
+                      coverage: { examined: result.coverage.examined, skipped: result.coverage.skipped }, evidenceSha256: result.evidence.map(item => item.sha256),
+                      detail: 'withheld_pending_complete_clear_gitleaks_coverage' };
+                  toolResult = context!.packageTextTransmissionAllowed
+                    ? { state: record.state, question: request.question, result: summarizeComplementaryResult(result) }
+                    : { state: record.state, inspector: result.inspector, version: result.version, findings: result.findings.length,
+                      coverage: { examined: result.coverage.examined, skipped: result.coverage.skipped }, evidenceSha256: result.evidence.map(item => item.sha256),
+                      reason: 'package_derived_tool_output_withheld_pending_gitleaks_clear_coverage' };
                 }
               } catch (error) {
                 record.state = 'refused';
@@ -335,9 +387,11 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
     }
 
     const deterministicResults = safeDeterministicResults(input.deterministicRound.results);
-    if (!finalPayload) return { ...makeBaseResult({ inspectionId: input.inspectionId, objectSha256: input.deterministicRound.objectSha256, config, context, procedurePlan, budget, startedAt, failure: failure ?? 'analysis_incomplete', deterministicResults, provider: input.provider, ...(modelVersion ? { modelVersion } : {}) }), complementaryAnalyses: records };
+    if (!finalPayload) return { ...makeBaseResult({ inspectionId: input.inspectionId, objectSha256: input.deterministicRound.objectSha256, config, context, procedurePlan, budget, startedAt, failure: failure ?? 'analysis_incomplete', deterministicResults, provider: input.provider, instructionsDelivered, ...(modelVersion ? { modelVersion } : {}) }), complementaryAnalyses: records };
     const normalized = payloadToResult(finalPayload, context);
-    const partial = context.limitations.length > 0 || input.provider.institutionalEligible === false || records.some(record => record.state === 'refused' || record.state === 'partial' || record.state === 'failed') || input.deterministicRound.results.some(result => result.status !== 'completed');
+    const reportedProcedureRows = procedureRows(context.procedurePlan, instructionsDelivered, finalPayload);
+    const procedureCoverageIncomplete = reportedProcedureRows.some(item => item.instructionState === 'delivered' && item.modelReportedCoverage !== 'addressed');
+    const partial = context.limitations.length > 0 || input.provider.institutionalEligible === false || procedureCoverageIncomplete || records.some(record => record.state === 'refused' || record.state === 'partial' || record.state === 'failed') || input.deterministicRound.results.some(result => result.status !== 'completed');
     const now = new Date().toISOString();
     const budgetSnapshot = budget.snapshot();
     const finalResult: Hom004AnalysisResult = { schemaVersion: HOM004_RESULT_SCHEMA_VERSION, inspectionId: input.inspectionId, objectSha256: input.deterministicRound.objectSha256, provider: input.provider.providerId, model: input.provider.modelId ?? config.model,
@@ -347,20 +401,19 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
       deterministicCoverage: deterministicCoverage(input.deterministicRound.results),
       institutionalSufficiency: 'not_assessed_by_hom004', failure: null, deterministicResults,
       context: { sha256: context.sha256, instructionsVersion: context.procedurePlan.instructionsVersion, instructionsSha256: context.procedurePlan.instructionsSha256,
-        procedures: context.procedurePlan.procedures.map(item => ({ id: item.id, version: item.version, sha256: item.sha256, groupId: item.groupId,
-          state: item.state === 'omitted' ? 'omitted' as const : (partial ? 'incomplete' as const : 'executed' as const), reason: item.reason })),
+        procedures: reportedProcedureRows,
         includedFiles: context.files.filter(file => file.contentIncluded).length, omittedFiles: context.files.filter(file => !file.contentIncluded).length,
         includedBytes: context.includedBytes, omittedBytes: context.omittedBytes, deterministicFindingsIncluded: context.findingsIncluded,
         deterministicFindingsOmitted: context.findingsOmitted, redactedFiles: context.redactedFiles, limitations: context.limitations },
       ...normalized, limitations: [...normalized.limitations, ...(input.provider.institutionalEligible === false ? ['provider_model_not_cognitively_homologated_experimental_only'] : [])], complementaryAnalyses: records,
       metrics: { startedAt, completedAt: now, durationMs: budgetSnapshot.elapsedMs, budget: budgetSnapshot } };
     if (!validateResultSchema(finalResult)) return makeBaseResult({ inspectionId: input.inspectionId, objectSha256: input.deterministicRound.objectSha256,
-      config, context, procedurePlan, budget, startedAt, failure: 'hom004_result_contract_invalid', deterministicResults, provider: input.provider });
+      config, context, procedurePlan, budget, startedAt, failure: 'hom004_result_contract_invalid', deterministicResults, provider: input.provider, instructionsDelivered });
     return finalResult;
   } catch (error) {
     const failure = error instanceof Error && ['hom004_requires_matching_ready_round', 'invalid_inspection_id', 'hom004_context_metadata_exceeds_budget'].includes(error.message) ? error.message : failureCode(error, overallSignal);
     const deterministicResults = safeDeterministicResults(input.deterministicRound.results);
-    return { ...makeBaseResult({ inspectionId: input.inspectionId, objectSha256: input.deterministicRound.objectSha256, config, context, procedurePlan, budget, startedAt, failure, deterministicResults, provider: input.provider, ...(modelVersion ? { modelVersion } : {}) }), complementaryAnalyses: records };
+    return { ...makeBaseResult({ inspectionId: input.inspectionId, objectSha256: input.deterministicRound.objectSha256, config, context, procedurePlan, budget, startedAt, failure, deterministicResults, provider: input.provider, instructionsDelivered, ...(modelVersion ? { modelVersion } : {}) }), complementaryAnalyses: records };
   }
 }
 
