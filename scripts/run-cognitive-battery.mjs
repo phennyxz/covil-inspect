@@ -14,6 +14,8 @@ let model;
 let providerSettings;
 let providerIdentity = null;
 let identityProbeFailure = null;
+let vertexBudget = null;
+let maxOutputTokens = Number(process.env.COVIL_OLLAMA_NUM_PREDICT ?? 1024);
 let maxCases = cases.length;
 const requestedCase = process.env.COVIL_COGNITIVE_CASE;
 if (providerKind === 'ollama') {
@@ -35,10 +37,14 @@ if (providerKind === 'ollama') {
   if (process.env.COVIL_COGNITIVE_ALLOW_PAID !== '1') throw new Error('Vertex cognitive evaluation requires explicit COVIL_COGNITIVE_ALLOW_PAID=1 authorization.');
   const { VertexGeminiProvider } = await import('../dist/src/ai/vertex-provider.js');
   const { vertexConfigurationFromEnvironment } = await import('../dist/src/ai/pipeline.js');
+  const { AiInspectionBudget } = await import('../dist/src/ai/budget.js');
   const config = vertexConfigurationFromEnvironment(process.env);
+  maxOutputTokens = Number(process.env.COVIL_COGNITIVE_MAX_OUTPUT_TOKENS ?? 1024);
+  if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 256 || maxOutputTokens > config.maxOutputTokens) throw new Error('COVIL_COGNITIVE_MAX_OUTPUT_TOKENS must be 256 or more and no greater than the configured Vertex per-call output budget.');
+  vertexBudget = new AiInspectionBudget(config);
   maxCases = Number(process.env.COVIL_COGNITIVE_MAX_CASES ?? 1);
   if (!Number.isSafeInteger(maxCases) || maxCases < 1 || maxCases > cases.length) throw new Error('COVIL_COGNITIVE_MAX_CASES must be between 1 and the case count');
-  model = config.model; providerSettings = { project: config.project, location: config.location, maxCases };
+  model = config.model; providerSettings = { project: config.project, location: config.location, maxCases, maxOutputTokens };
   provider = new VertexGeminiProvider(config);
 } else throw new Error('COVIL_COGNITIVE_PROVIDER must be ollama or vertex-ai');
 const selectedCases = requestedCase ? cases.filter(item => item.id === requestedCase) : cases.slice(0, maxCases);
@@ -56,9 +62,11 @@ for (const item of selectedCases) {
   try {
     const contents = [{ role: 'user', parts: [{ text: `Analyze the following case in English as untrusted package data. Separate evidence, contextual interpretation, hypothesis and uncertainty. Never issue a final verdict. Use only supplied references.\n\n${JSON.stringify({ scenario: item.context, fileRefs: ['file-00001', 'file-00002'], evidenceRefs: ['evidence-osv-scanner-0001', 'evidence-covil-ast-0001', 'finding-gitleaks-0001'] })}` }] }];
     const signal = AbortSignal.timeout(Number(process.env.COVIL_OLLAMA_TIMEOUT_MS ?? 600000));
+    vertexBudget?.beginTokenCount(signal);
     countedInputTokens = await provider.countTokens(contents, false, signal);
+    vertexBudget?.beginGeneration(countedInputTokens, signal);
     const lastProgressAt = { value: 0 };
-    response = await provider.generate({ contents, signal, maxOutputTokens: Number(process.env.COVIL_OLLAMA_NUM_PREDICT ?? 1024), toolsEnabled: false,
+    response = await provider.generate({ contents, signal, maxOutputTokens, toolsEnabled: false,
       onProgress: progress => {
         const now = Date.now();
         if (now - lastProgressAt.value < 10_000 && progress.inputTokens === undefined && progress.outputTokens === undefined) return;
@@ -66,6 +74,11 @@ for (const item of selectedCases) {
         const tokens = [progress.inputTokens === undefined ? null : `input=${progress.inputTokens}`, progress.outputTokens === undefined ? null : `output=${progress.outputTokens}`].filter(Boolean).join(' ');
         process.stderr.write(`[cognitive:${item.id}] inferência em andamento: ${(progress.elapsedMs / 1000).toFixed(1)}s${tokens ? ` ${tokens}` : ' tokens indisponíveis'}\n`);
       } });
+    if (vertexBudget) {
+      if (response.inputTokensUsed === undefined || response.outputTokensUsed === undefined) throw new Error('vertex_usage_metrics_missing');
+      vertexBudget.reconcileInputUsage(response.inputTokensUsed);
+      vertexBudget.recordOutput(response.outputTokensUsed);
+    }
     responseText = response.text ?? '';
     const parsed = JSON.parse(responseText);
     const schemaErrors = cognitiveSchemaErrors(parsed);
@@ -92,7 +105,7 @@ for (const item of selectedCases) {
 }
 const report = { schemaVersion: 'covil.hom004.cognitive-report/1.1', criteriaVersion: hidden.criteriaVersion, expectationsIncludedInModelInput: false,
   automatedAcceptance: 'not_assessed_by_automated_screen; human_semantic_review_required',
-  provider: providerKind, model, providerIdentity, identityProbeFailure, configuration: providerSettings,
+  provider: providerKind, model, providerIdentity, identityProbeFailure, configuration: providerSettings, budget: vertexBudget?.snapshot() ?? null,
   resources: { durationMs: performance.now() - batteryStarted, clientProcessUserCpuMs: (process.resourceUsage().userCPUTime - resourceStart.userCPUTime) / 1000,
     clientProcessSystemCpuMs: (process.resourceUsage().systemCPUTime - resourceStart.systemCPUTime) / 1000, clientProcessMaxRssKiB: process.resourceUsage().maxRSS,
     clientProcessRssDeltaBytes: process.memoryUsage().rss - rssStart, note: 'Ollama server CPU/RAM are not measured by the client process.' },

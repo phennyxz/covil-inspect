@@ -52,6 +52,17 @@ test('Ollama endpoint is loopback-only and bounded; hardware profile never claim
   assert.throws(() => validateOllamaConfiguration({ model: 'test-model', numGpu: 1025 }), /out_of_range/);
 });
 
+test('Gemini 3.8 Flash Vertex request keeps structured output and native tools without rejected generation fields', async () => {
+  const { vertexStructuredGenerationConfig } = await import('../src/ai/vertex-provider.js');
+  const config = vertexStructuredGenerationConfig({ signal: new AbortController().signal, maxOutputTokens: 1024, toolsEnabled: true });
+  assert.equal(config.responseMimeType, 'application/json');
+  assert.ok(config.responseJsonSchema);
+  assert.ok(config.tools);
+  assert.ok(config.toolConfig);
+  assert.equal('candidateCount' in config, false);
+  assert.equal('temperature' in config, false);
+});
+
 test('synthetic cognitive runner retains bounded invalid output and reports exact schema fields and constraints', async () => {
   const { boundedSyntheticResponse, cognitiveSchemaErrors } = await import('../src/ai/cognitive-runner-validation.js');
   const invalid = { summary: 'synthetic test response', findings: [], ageRating: { suggested: 'not-a-rating', descriptors: [], justification: 'fixture', confidence: 2 }, unexpected: true };

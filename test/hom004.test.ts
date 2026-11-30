@@ -371,6 +371,17 @@ test('budget uses selected model pricing, enforces cost and accepts zero retries
   assert.equal(localCost.snapshot().estimatedCostByProvider.ollama, 0, 'local inference consumes the shared token/time budget without a fictitious hosted-provider charge');
 });
 
+test('Gemini 3.8 Flash cost budget uses the conservative post-promotion standard rates', () => {
+  const budget = new GeminiInspectionBudget({ ...config, model: 'gemini-3.8-flash', location: 'global', requestTimeoutMs: 120_000,
+    maxWallMs: 120_000, maxInputTokens: 10_000, maxOutputTokens: 1024, maxTotalOutputTokens: 1024, maxEstimatedCostUsd: 0.75 });
+  assert.equal(budget.snapshot().inputUsdPerMillionTokens, 1.5);
+  assert.equal(budget.snapshot().outputUsdPerMillionTokens, 7.5);
+  const regional = new GeminiInspectionBudget({ ...config, model: 'gemini-3.8-flash', location: 'us-central1', requestTimeoutMs: 120_000,
+    maxWallMs: 120_000, maxInputTokens: 10_000, maxOutputTokens: 1024, maxTotalOutputTokens: 1024, maxEstimatedCostUsd: 0.75 });
+  assert.equal(regional.snapshot().inputUsdPerMillionTokens, 1.65);
+  assert.equal(regional.snapshot().outputUsdPerMillionTokens, 8.25);
+});
+
 test('secret redaction removes private keys and common credential forms', () => {
   const value = 'Bearer abcdefghijklmnopqrstuvwxyz123456 ghp_abcdefghijklmnopqrstuvwxyz1234567890 password="highly-secret-value"';
   const clean = redactSensitiveText(value);

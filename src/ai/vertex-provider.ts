@@ -26,6 +26,14 @@ function registeredTool(): Tool {
   return { functionDeclarations: [COMPLEMENTARY_TOOL_DECLARATION] };
 }
 
+/** Gemini 3.x request config: candidateCount is rejected by the API and temperature is ignored. */
+export function vertexStructuredGenerationConfig(options: { signal: AbortSignal; maxOutputTokens: number; toolsEnabled: boolean }) {
+  return { systemInstruction: INSTITUTIONAL_INSTRUCTIONS, abortSignal: options.signal, maxOutputTokens: options.maxOutputTokens,
+    responseMimeType: 'application/json' as const, responseJsonSchema: outputSchema,
+    ...(options.toolsEnabled ? { tools: [registeredTool()], toolConfig: { functionCallingConfig: { mode: FunctionCallingConfigMode.AUTO } } } : {}),
+    thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } };
+}
+
 export class VertexGeminiProvider implements AiProvider {
   readonly providerId = 'vertex-ai' as const;
   readonly providerVersion = '@google/genai/3.6.1';
@@ -41,7 +49,7 @@ export class VertexGeminiProvider implements AiProvider {
   async countTokens(contents: Content[], toolsEnabled: boolean, signal: AbortSignal): Promise<number> {
     const response = await this.client.models.countTokens({ model: this.configuration.model, contents,
       config: { systemInstruction: INSTITUTIONAL_INSTRUCTIONS, abortSignal: signal,
-        generationConfig: { responseMimeType: 'application/json', responseJsonSchema: outputSchema, candidateCount: 1 },
+        generationConfig: { responseMimeType: 'application/json', responseJsonSchema: outputSchema },
         ...(toolsEnabled ? { tools: [registeredTool()] } : {}) } });
     if (!Number.isSafeInteger(response.totalTokens) || response.totalTokens! < 0) throw new Error('vertex_token_count_invalid');
     return response.totalTokens!;
@@ -49,11 +57,7 @@ export class VertexGeminiProvider implements AiProvider {
 
   async generate(request: AiProviderRequest): Promise<AiProviderResponse> {
     const response = await this.client.models.generateContent({ model: this.configuration.model, contents: request.contents,
-      config: { systemInstruction: INSTITUTIONAL_INSTRUCTIONS, abortSignal: request.signal, temperature: 0.1,
-        maxOutputTokens: request.maxOutputTokens, candidateCount: 1, responseMimeType: 'application/json', responseJsonSchema: outputSchema,
-        ...(request.toolsEnabled ? { tools: [registeredTool()] } : {}),
-        ...(request.toolsEnabled ? { toolConfig: { functionCallingConfig: { mode: FunctionCallingConfigMode.AUTO } } } : {}),
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } });
+      config: vertexStructuredGenerationConfig({ signal: request.signal, maxOutputTokens: request.maxOutputTokens, toolsEnabled: request.toolsEnabled }) });
     const candidate = response.candidates?.[0];
     return { ...(response.text === undefined ? {} : { text: response.text }), functionCalls: response.functionCalls ?? [],
       ...(response.modelVersion === undefined ? {} : { modelVersion: response.modelVersion }), ...(response.usageMetadata === undefined ? {} : { usage: response.usageMetadata }),

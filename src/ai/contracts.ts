@@ -72,7 +72,8 @@ export interface AiBudgetSnapshot {
 }
 
 export const APPROVED_GEMINI_MODELS = Object.freeze({
-  'gemini-3.8-flash': { global: { inputUsdPerMillionTokens: 0.75, outputUsdPerMillionTokens: 3.75 }, regional: { inputUsdPerMillionTokens: 0.825, outputUsdPerMillionTokens: 4.125 } },
+  // Standard (non-promotional) rate, retained as a conservative budget estimate across the 2026 promotion boundary.
+  'gemini-3.8-flash': { global: { inputUsdPerMillionTokens: 1.5, outputUsdPerMillionTokens: 7.5 }, regional: { inputUsdPerMillionTokens: 1.65, outputUsdPerMillionTokens: 8.25 } },
   'gemini-3.5-flash': { global: { inputUsdPerMillionTokens: 1.5, outputUsdPerMillionTokens: 9.0 }, regional: { inputUsdPerMillionTokens: 1.65, outputUsdPerMillionTokens: 9.9 } },
   'gemini-3.5-flash-lite': { global: { inputUsdPerMillionTokens: 0.3, outputUsdPerMillionTokens: 2.5 }, regional: { inputUsdPerMillionTokens: 0.33, outputUsdPerMillionTokens: 2.75 } },
 });
