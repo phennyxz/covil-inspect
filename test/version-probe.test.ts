@@ -28,8 +28,13 @@ test('tool probes use each pinned CLI form and mount only Retire.js runtime depe
   assert.equal(gitleaks.includes('--version'), false);
   const semgrepLimits = processResourceLimits('semgrep', 'probe'); assert.equal(semgrepLimits.valid, true); if (!semgrepLimits.valid) return;
   const semgrep = versionProbeArgv('semgrep', semgrepLimits.limits);
-  assert.ok(semgrep.includes('scan') && semgrep.includes('--disable-version-check'));
+  assert.ok(semgrep.includes('/usr/lib/covil-inspect/semgrep-1.187.0/bin/python'));
+  assert.ok(semgrep.includes('-c') && semgrep.some(item => item.includes('__VERSION__')));
+  assert.equal(semgrep.includes('scan'), false);
   assert.ok(semgrep.includes('SEMGREP_SEND_METRICS') && semgrep.includes('off'));
+  const diagnosticCli = versionProbeArgv('semgrep', semgrepLimits.limits, process.cwd(), true);
+  assert.ok(diagnosticCli.includes('scan') && diagnosticCli.includes('--disable-version-check'));
+  assert.ok(diagnosticCli.includes('--unshare-all'));
   const retireLimits = processResourceLimits('retirejs', 'probe'); assert.equal(retireLimits.valid, true); if (!retireLimits.valid) return;
   const retire = versionProbeArgv('retirejs', retireLimits.limits, '/trusted/project');
   assert.ok(retire.includes('/trusted/project/node_modules/meriyah'));
@@ -53,6 +58,7 @@ test('Semgrep runtime diagnostic requires explicit opt-in and does not dump envi
   const script = await readFile(resolve('scripts/diagnose-semgrep-runtime.mjs'), 'utf8');
   assert.match(script, /process\.argv\[2\] !== '--diagnostic'/);
   assert.match(script, /COVIL_INSPECT_SEMGREP_PROBE_DIAGNOSTIC = '1'/);
+  assert.match(script, /semgrepCliDiagnostic: true/);
   assert.doesNotMatch(script, /Object\.entries\(process\.env\)|process\.env\s*\)/);
 });
 

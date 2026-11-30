@@ -14,6 +14,8 @@ const executables: Readonly<Record<ExternalInspector, string>> = Object.freeze({
   clamav: '/usr/bin/clamscan', yara: '/usr/bin/yara', 'osv-scanner': '/usr/bin/osv-scanner',
   gitleaks: '/usr/bin/gitleaks', retirejs: '/usr/bin/retire', semgrep: '/usr/bin/semgrep',
 });
+const SEMGREP_PYTHON = '/usr/lib/covil-inspect/semgrep-1.187.0/bin/python';
+const SEMGREP_VERSION_SNIPPET = 'from semgrep import __VERSION__; print(__VERSION__)';
 
 export type ProbeFailureReason = 'unavailable' | 'timeout' | 'cancelled' | 'output_limit' | 'execution_failed' | 'sandbox_unavailable' | 'invalid_resource_config' | FailureDiagnosticCode;
 export type ProbeResult = { status: 'completed'; output: Buffer } | { status: 'failed'; reason: ProbeFailureReason; exitCode?: number; diagnosticMessage?: string };
@@ -21,23 +23,24 @@ export type ProbeResult = { status: 'completed'; output: Buffer } | { status: 'f
 const SEMGREP_DIAGNOSTIC_ENV = 'COVIL_INSPECT_SEMGREP_PROBE_DIAGNOSTIC';
 
 /** Fixed, inspectable sandbox argv; VLG paths never participate in version probes. */
-export function versionProbeArgv(id: ExternalInspector, limits: ProcessResourceLimits, cwd = process.cwd()): string[] {
+export function versionProbeArgv(id: ExternalInspector, limits: ProcessResourceLimits, cwd = process.cwd(), semgrepCliDiagnostic = false): string[] {
   const args = [`--as=${limits.addressSpaceBytes}`, `--cpu=${limits.cpuSeconds}`, `--nproc=${limits.nproc}`, '--', '/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
     '--ro-bind', '/usr', '/usr', ...usrMergeRuntimeMountArgs(), '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chdir', '/tmp',
     '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin'];
-  if (id === 'semgrep') args.push('--dir', '/tmp/home', '--dir', '/tmp/home/.config', '--setenv', 'HOME', '/tmp/home', '--setenv', 'XDG_CONFIG_HOME', '/tmp/home/.config', '--setenv', 'SEMGREP_SETTINGS_FILE', '/tmp/home/settings.yml', '--setenv', 'SEMGREP_SEND_METRICS', 'off');
+  if (id === 'semgrep') args.push('--dir', '/tmp/home', '--dir', '/tmp/home/.config', '--setenv', 'HOME', '/tmp/home', '--setenv', 'XDG_CONFIG_HOME', '/tmp/home/.config', '--setenv', 'SEMGREP_SETTINGS_FILE', '/tmp/home/settings.yml', '--setenv', 'SEMGREP_SEND_METRICS', 'off', '--setenv', 'PYTHONNOUSERSITE', '1', '--setenv', 'PYTHONDONTWRITEBYTECODE', '1');
   if (id === 'retirejs') {
     args.push(...retireRuntimeMountArgs(cwd));
     const runtime = nodeRuntime();
     args.push('--', runtime.executable, RETIRE_CLI_PATH, '--version');
   } else if (id === 'gitleaks') args.push('--', executables[id], 'version');
-  else if (id === 'semgrep') args.push('--', executables[id], 'scan', '--disable-version-check', '--version');
+  else if (id === 'semgrep' && semgrepCliDiagnostic) args.push('--', executables[id], 'scan', '--disable-version-check', '--version');
+  else if (id === 'semgrep') args.push('--', SEMGREP_PYTHON, '-c', SEMGREP_VERSION_SNIPPET);
   else args.push('--', executables[id], '--version');
   return args;
 }
 
 /** Only fixed local version probes are supported; this is not a scanner executor. */
-export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, budget?: InspectionBudget): Promise<ProbeResult> {
+export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, budget?: InspectionBudget, options: { semgrepCliDiagnostic?: boolean } = {}): Promise<ProbeResult> {
   if (process.platform !== 'linux' || !Object.hasOwn(executables, id)) return { status: 'failed', reason: 'unavailable' };
   const resourceResult = processResourceLimits(id, 'probe');
   if (!resourceResult.valid) return { status: 'failed', reason: 'invalid_resource_config' };
@@ -45,7 +48,7 @@ export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, 
   const activeSignal = budget ? AbortSignal.any([...(signal ? [signal] : []), budget.deadlineSignal]) : signal;
   try { budget?.claimProcess(activeSignal); } catch { return { status: 'failed', reason: 'cancelled' }; }
   if (activeSignal?.aborted) return { status: 'failed', reason: 'cancelled' };
-  const args = versionProbeArgv(id, limits);
+  const args = versionProbeArgv(id, limits, process.cwd(), options.semgrepCliDiagnostic === true);
   return new Promise(resolve => {
     const child = spawn('/usr/bin/prlimit', args, { shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: '/usr/bin', LANG: 'C.UTF-8' } });
     let done = false, reason: 'timeout' | 'cancelled' | 'output_limit' | undefined, size = 0;

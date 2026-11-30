@@ -111,6 +111,18 @@ test('operational diagnostics classify probe and scan startup causes without ret
   assert.match(safeMessage, /FileNotFoundError/);
   assert.equal(safeMessage.includes('private-user'), false);
   assert.equal(safeMessage.includes('sentinel-secret'), false);
+  const ocaml = sanitizeSemgrepProbeDiagnostic(Buffer.from([
+    'Fatal error: exception Unix.Unix_error(Unix.ENOENT, "open", "/home/private-user/.config/semgrep/settings.yml")',
+    'Raised at Dune__exe__Main.run in file "OSS/src/main/Main.ml", line 121',
+    'Called from Dune__exe__Main in file "OSS/src/main/Main.ml", lines 105-127, characters 2-24',
+  ].join('\n')));
+  assert.match(ocaml, /Fatal error/);
+  assert.match(ocaml, /Unix\.Unix_error/);
+  assert.doesNotMatch(ocaml, /Called from|Raised at|private-user/);
+  assert.equal(sanitizeSemgrepProbeDiagnostic(Buffer.from('Called from Dune__exe__Main in Main.ml, line 2')), 'no_causal_runtime_diagnostic');
+  assert.match(sanitizeSemgrepProbeDiagnostic(Buffer.from('Sys_error("token=synthetic-private")')), /Sys_error/);
+  assert.doesNotMatch(sanitizeSemgrepProbeDiagnostic(Buffer.from('Sys_error("token=synthetic-private")')), /synthetic-private/);
+  assert.match(sanitizeSemgrepProbeDiagnostic(Buffer.from('bwrap: No permissions to create new namespace')), /namespace/);
 });
 
 test('trusted YARA limit matches the preparer limit and is distinct from VLG limits', async () => {

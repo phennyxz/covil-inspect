@@ -21,13 +21,18 @@ export function classifyProcessFailure(bytes: Uint8Array, context: 'probe' | 'sc
 /** One-line diagnostic for the trusted Semgrep version probe only; never captures env or VLG input. */
 export function sanitizeSemgrepProbeDiagnostic(bytes: Uint8Array): string {
   const text = Buffer.from(bytes).toString('utf8').replace(/\u001b\[[0-9;]*m/g, '');
-  const line = text.split(/\r?\n/).map(part => part.trim()).filter(Boolean).at(-1);
-  if (!line) return 'no_native_diagnostic';
-  return line
+  const lines = text.split(/\r?\n/).map(part => part.trim()).filter(Boolean);
+  const causal = lines.filter(line =>
+    /fatal error|exception|unix\.unix_error|sys_error|(?:file|permission|module|import|runtime|os)error|error:|failed to|not found|namespace|operation not permitted|no permissions/i.test(line) &&
+    !/^(?:called from|raised at|re-raised at)\b/i.test(line),
+  );
+  const selected = causal.slice(0, 3);
+  if (!selected.length) return lines.some(line => /^(?:called from|raised at|re-raised at)\b/i.test(line)) ? 'no_causal_runtime_diagnostic' : 'no_native_diagnostic';
+  return selected.map(line => line
     .replace(/(?:gh[pousr]_[A-Za-z0-9]{16,}|AKIA[A-Z0-9]{16})/g, '<redacted>')
-    .replace(/\b(token|secret|password|authorization)\s*[:=]\s*[^\s,;]+/ig, '$1=<redacted>')
+    .replace(/\b(token|secret|password|authorization|api[_-]?key)\s*[:=]\s*[^\s,;]+/ig, '$1=<redacted>')
     .replace(/\/home\/[^/\s:'"]+/g, '/home/<user>')
     .replace(/\/tmp\/[^/\s:'"]+/g, '/tmp/<temporary>')
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
-    .slice(0, 320);
+    .slice(0, 320)).join('\n').slice(0, 960);
 }
