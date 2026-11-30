@@ -186,8 +186,8 @@
       "id": "CTRL-009",
       "file": "vlgs/CTRL-009.vlg",
       "title": "Credencial GitHub inteiramente sintética para Gitleaks",
-      "sha256": "4fd43ec666796c10fa4414829d4042bf26eab9bc6aba5bc29e41a5fb4f395f73",
-      "bytes": 1835,
+      "sha256": "e82895ed3e7060224543f620238a0ca81d23658dfc501918195036475180346b",
+      "bytes": 1808,
       "ingestion": {
         "status": "ready",
         "reason": "hom002_complete"
@@ -215,6 +215,7 @@
         "mode": "finding",
         "inspector": "retirejs",
         "category": "known-vulnerable-javascript-library",
+        "value": "jquery@1.8.3",
         "path": "assets/jquery-1.8.3.min.js",
         "result": "finding-required"
       }
@@ -233,7 +234,7 @@
         "mode": "finding",
         "inspector": "semgrep",
         "category": "static-analysis-match",
-        "value": "covil.javascript.dynamic-eval-indicator",
+        "value": "rules.covil.javascript.dynamic-eval-indicator",
         "path": "src/unsafe.js",
         "result": "finding-required"
       }
@@ -282,9 +283,9 @@
     {
       "id": "CTRL-014",
       "file": "vlgs/CTRL-014.vlg",
-      "title": "Múltiplos indicadores textuais",
-      "sha256": "d2d4a12bdbca6eb2255e53313db2abe8cfada7754decb20fcf7979286609a502",
-      "bytes": 1801,
+      "title": "Múltiplos inspetores e indicadores textuais",
+      "sha256": "a08121b439607f9920f786ef195e546262b08ad80cab646fa8d267722ceb9676",
+      "bytes": 2061,
       "ingestion": {
         "status": "ready",
         "reason": "hom002_complete"
@@ -299,7 +300,19 @@
           "horror"
         ],
         "path": "content/multiple-indicators.txt",
-        "result": "all-findings-required"
+        "result": "all-findings-required",
+        "additionalExpectations": [
+          {
+            "mode": "finding",
+            "inspector": "covil-ast",
+            "category": "capability-reference",
+            "value": "sensors.camera",
+            "path": "src/capability.js",
+            "line": 2,
+            "declared": false,
+            "result": "finding-required"
+          }
+        ]
       }
     }
   ]

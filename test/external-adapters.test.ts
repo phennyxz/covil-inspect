@@ -53,11 +53,18 @@ test('Gitleaks 8.30 report contract uses stdout dash, valid empty arrays, and fi
   assert.equal(gitleaksExitStatusConsistent(0, 1), false);
 });
 
-test('Retire.js parser accepts local JSON findings and rejects unknown paths', () => {
-  const parsed = parseRetireOutput(json({ data: [{ file: '/input/assets/cow (1).js', results: [{ severity: 'high', identifiers: { CVE: ['CVE-2026-1234'] } }] }], errors: [] }), paths);
+test('Retire.js 6.1 JSON parser reads identifiers nested under detection vulnerabilities', () => {
+  const nativePositive = { version: '6.1.2', start: '2026-11-30T00:00:00.000Z', data: [{ file: '/input/assets/cow (1).js', results: [{ version: '1.8.3', component: 'jquery', npmname: 'jquery', detection: 'filename', vulnerabilities: [{ severity: 'medium', identifiers: { CVE: ['CVE-2026-1234'], summary: 'description is intentionally not normalized' }, info: ['https://example.invalid/advisory'] }, { severity: 'low', identifiers: { retid: '73', summary: 'second advisory' } }] }] }], messages: [], errors: [], time: 0.071, vulnerabilityRepositories: [] };
+  const parsed = parseRetireOutput(json(nativePositive), paths);
   assert.equal(parsed.valid, true);
-  assert.equal(parsed.findings[0]?.value, 'CVE-2026-1234');
+  assert.deepEqual(parsed.findings.map(item => item.value), ['jquery@1.8.3']);
+  const nativeNegative = parseRetireOutput(json({ version: '6.1.2', data: [], messages: [], errors: [], time: 0.005 }), paths);
+  assert.equal(nativeNegative.valid, true);
+  assert.deepEqual(nativeNegative.findings, []);
   assert.equal(parseRetireOutput(json([{ file: '/input/not-submitted.js', results: [{ summary: 'x' }] }]), paths).valid, false);
+  assert.equal(parseRetireOutput(json({ data: [{ file: '/input/assets/cow (1).js', results: [{ version: '1.8.3', component: 'jquery', detection: 'filename', vulnerabilities: [{ identifiers: 'malformed' }] }] }], errors: [] }), paths).valid, false);
+  assert.equal(parseRetireOutput(json({ data: [{ file: '/input/assets/cow (1).js', results: [{ version: '1.8.3', component: 'jquery', detection: 'filename', vulnerabilities: [{ identifiers: { CVE: ['NOT-A-CVE'] } }] }] }], errors: [] }), paths).valid, false);
+  assert.equal(parseRetireOutput(json({ data: [{ file: '/input/not-submitted.js', results: [{ version: '1.8.3', component: 'jquery', detection: 'filename', vulnerabilities: [{ identifiers: { CVE: ['CVE-2026-1234'] } }] }] }], errors: [] }), paths).valid, false);
   assert.equal(parseRetireOutput(Buffer.from('[] trailing'), paths).valid, false);
 });
 
@@ -65,6 +72,10 @@ test('Semgrep parser preserves positions while confining findings to the input s
   const parsed = parseSemgrepOutput(json({ results: [{ check_id: 'covil.rule', path: 'assets/cow (1).js', start: { line: 3, col: 2 } }], errors: [] }), paths);
   assert.equal(parsed.valid, true);
   assert.deepEqual(parsed.findings[0]?.location, { path: 'assets/cow (1).js', line: 3, column: 2 });
+  const qualified = parseSemgrepOutput(json({ results: [{ check_id: 'rules.covil.javascript.dynamic-eval-indicator', path: 'assets/cow (1).js', start: { line: 3, col: 2 } }], errors: [] }), paths);
+  assert.equal(qualified.valid, true);
+  assert.equal(qualified.findings[0]?.value, 'rules.covil.javascript.dynamic-eval-indicator');
+  assert.equal(qualified.findings.some(item => item.value === 'covil.javascript.dynamic-eval-indicator'), false);
   assert.equal(parseSemgrepOutput(json({ results: [{ check_id: 'x', path: '../escape.js', start: { line: 1 } }], errors: [] }), paths).valid, false);
   assert.equal(parseSemgrepOutput(json({ results: [], errors: [{ message: 'could not load rules' }] }), paths).valid, false);
 });

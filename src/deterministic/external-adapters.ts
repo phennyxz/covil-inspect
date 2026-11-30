@@ -190,17 +190,25 @@ export function sanitizeGitleaksJson(bytes: Buffer): Buffer | undefined {
 export function parseRetireOutput(bytes: Buffer, paths?: ReadonlySet<string>): Parsed {
   const data = parseJson(bytes);
   const root = object(data), list = Array.isArray(data) ? data : root?.data;
+  if (root && ((root.errors !== undefined && !Array.isArray(root.errors)) || (root.messages !== undefined && !Array.isArray(root.messages)) || (root.version !== undefined && typeof root.version !== 'string'))) return { findings: [], valid: false };
   if (Array.isArray(root?.errors) && root.errors.length > 0) return { findings: [], valid: false };
   if (!Array.isArray(list)) return { findings: [], valid: false };
   const findings: NormalizedFinding[] = [];
   for (const raw of list) {
     const item = object(raw);
-    if (!item || !Array.isArray(item.results)) return { findings, valid: false };
+    if (!item || !Array.isArray(item.results) || item.results.length === 0) return { findings, valid: false };
+    const file = pathValue(item.file, paths);
+    if (!file) return { findings, valid: false };
     for (const rawResult of item.results) {
-      const result = object(rawResult), identifiers = object(result?.identifiers);
-      const cves = Array.isArray(identifiers?.CVE) ? identifiers.CVE : [];
-      const id = cves[0] ?? identifiers?.summary ?? result?.summary ?? result?.severity;
-      const normalized = finding('known-vulnerable-javascript-library', id, item.file, undefined, undefined, paths);
+      const result = object(rawResult);
+      if (typeof result?.component !== 'string' || !result.component || typeof result.version !== 'string' || !result.version || typeof result.detection !== 'string' || !result.detection || !Array.isArray(result.vulnerabilities) || result.vulnerabilities.length === 0) return { findings, valid: false };
+      for (const rawVulnerability of result.vulnerabilities) {
+        const vulnerability = object(rawVulnerability), identifiers = object(vulnerability?.identifiers);
+        if (!vulnerability) return { findings, valid: false };
+        if (vulnerability.identifiers !== undefined && !identifiers) return { findings, valid: false };
+        if (identifiers?.CVE !== undefined && (!Array.isArray(identifiers.CVE) || !identifiers.CVE.every(id => typeof id === 'string' && /^CVE-[0-9]{4}-[0-9]{4,}$/.test(id)))) return { findings, valid: false };
+      }
+      const normalized = finding('known-vulnerable-javascript-library', `${result.component}@${result.version}`, file, undefined, undefined, paths);
       if (!normalized || findings.length >= 1024) return { findings, valid: false };
       findings.push(normalized);
     }

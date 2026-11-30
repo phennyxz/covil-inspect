@@ -12,6 +12,7 @@ import { analyzeCapabilities, analyzeText } from '../dist/src/deterministic/loca
 import { AST_RULES_SHA256, LOCAL_CONFIG_SHA256, TEXT_DICTIONARY_VERSION, TEXT_RULES_SHA256 } from '../dist/src/deterministic/local-analysis.js';
 import { analyzeReadyObject } from '../dist/src/deterministic/local-round.js';
 import { CONTROL_TEST_PUBLIC_KEY_DER } from './control-vlgs.mjs';
+import { CONTROL_009_TOKEN } from './control-vlgs.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const externalIds = ['clamav', 'yara', 'osv-scanner', 'gitleaks', 'retirejs', 'semgrep'];
@@ -36,6 +37,17 @@ function expectedMatch(finding, expected) {
     (expected.value === undefined || expected.value === 'advisory-id' || finding.value === expected.value) &&
     (expected.line === undefined || finding.line === expected.line) &&
     (expected.declared === undefined || finding.declared === expected.declared);
+}
+function tokenFragments(token) { return Array.from({ length: Math.max(0, token.length - 7) }, (_, index) => token.slice(index, index + 8)); }
+function assertControlSecretAbsent(serialized, evidenceStore) {
+  const fragments = tokenFragments(CONTROL_009_TOKEN);
+  for (const fragment of fragments) {
+    if (serialized.includes(fragment)) throw new Error('synthetic_secret_leak');
+    for (const reference of evidenceStore ?? []) {
+      const bytes = reference.bytes;
+      if (bytes.includes(Buffer.from(fragment))) throw new Error('synthetic_secret_leak_in_results');
+    }
+  }
 }
 function verifyEvidence(round) {
   let references = 0;
@@ -74,7 +86,8 @@ async function main() {
   if (!controls.length) throw new Error('control_missing');
   const selectedResults = [];
   const overallStart = performance.now(), usageStart = process.resourceUsage();
-  let operationFailures = 0, detectionFailures = 0, unexpectedFindings = 0, expectedDetections = 0, detectionChecksRun = 0, detectionChecksSkipped = 0;
+  let operationFailures = 0, expectedDetectionsMissing = 0, unexpectedFindings = 0, expectedDetectionsChecked = 0, detectionChecksRun = 0, expectationsNotRun = 0;
+  let controlsPassed = 0, controlsFailed = 0, controlsPartial = 0;
 
   for (const spec of controls) {
     const started = performance.now(), usageBefore = process.resourceUsage();
@@ -110,8 +123,8 @@ async function main() {
           ...text.findings.map(safeFinding).map(finding => ({ inspector: 'text', ...finding })),
         ];
         localSummaries = [
-          { inspector: 'covil-ast', version: '1.1.0;typescript=6.0.3;parse5=8.1.1', state: ast.status, durationMs: Math.round(astDuration), findings: ast.findings.length, coverage: { ...ast.coverage, basis: 'submitted-files' }, limitations: ast.limitations, configurationSha256: LOCAL_CONFIG_SHA256, rulesSha256: AST_RULES_SHA256, evidence: [] },
-          { inspector: 'text', version: TEXT_DICTIONARY_VERSION, state: text.status, durationMs: Math.round(textDuration), findings: text.findings.length, coverage: { ...text.coverage, basis: 'submitted-files' }, limitations: text.limitations, configurationSha256: LOCAL_CONFIG_SHA256, rulesSha256: TEXT_RULES_SHA256, evidence: [] },
+          { inspector: 'covil-ast', version: '1.1.0;typescript=6.0.3;parse5=8.1.1', state: 'partial', durationMs: Math.round(astDuration), findings: ast.findings.length, coverage: { ...ast.coverage, basis: 'submitted-files' }, limitations: ast.limitations, configurationSha256: LOCAL_CONFIG_SHA256, rulesSha256: AST_RULES_SHA256, evidence: [] },
+          { inspector: 'text', version: TEXT_DICTIONARY_VERSION, state: 'partial', durationMs: Math.round(textDuration), findings: text.findings.length, coverage: { ...text.coverage, basis: 'submitted-files' }, limitations: text.limitations, configurationSha256: LOCAL_CONFIG_SHA256, rulesSha256: TEXT_RULES_SHA256, evidence: [] },
         ];
       }
 
@@ -135,45 +148,56 @@ async function main() {
       }
 
       const returnedInspectors = new Set(round?.results.map(result => result.inspector) ?? []);
+      const visibleLocalInspectors = new Set(localSummaries.filter(item => !selection.inspector || selection.inspector === item.inspector).map(item => item.inspector));
       const findings = [
-        ...localResults.filter(item => !returnedInspectors.has(item.inspector)),
+        ...localResults.filter(item => visibleLocalInspectors.has(item.inspector) && !returnedInspectors.has(item.inspector)),
         ...(round?.results ?? []).flatMap(result => result.findings.map(safeFinding).map(finding => ({ inspector: result.inspector, ...finding }))),
       ];
-      let expectedState = 'not_applicable';
+      let expectedState = 'not_applicable', controlDetectionFailed = false;
+      const detectionChecks = [];
       const expectation = spec.expected;
       if (expectation.mode === 'no-findings') {
-        const observedIds = selection.inspector ? [selection.inspector] : ['covil-ast', 'text', ...(round?.results.map(result => result.inspector) ?? [])];
-        const applicable = findings.filter(item => observedIds.includes(item.inspector));
-        unexpectedFindings += applicable.length;
-        if (applicable.length) detectionFailures++;
-        expectedState = process.env.COVIL_CONTROL_REAL === '1' ? 'checked' : 'local-only; external scans not run';
-        detectionChecksRun++;
-        if (process.env.COVIL_CONTROL_REAL === '1') expectedDetections++;
-        else {
-          const baseline = selection.inspector ? [selection.inspector] : expectation.inspectors ?? externalIds;
-          detectionChecksSkipped += baseline.filter(id => externalIds.includes(id) && !round?.results.some(result => result.inspector === id)).length;
+        const baseline = selection.inspector ? [selection.inspector] : expectation.inspectors ?? allIds;
+        for (const inspector of baseline) {
+          const result = round?.results.find(item => item.inspector === inspector);
+          const local = localSummaries.find(item => item.inspector === inspector && visibleLocalInspectors.has(inspector));
+          if (!result && !local) { expectationsNotRun++; detectionChecks.push({ inspector, state: 'not_run' }); continue; }
+          if (result?.status === 'failed') { expectationsNotRun++; detectionChecks.push({ inspector, state: 'not_run', reason: 'operational_failure' }); continue; }
+          detectionChecksRun++;
+          const applicable = findings.filter(item => item.inspector === inspector);
+          unexpectedFindings += applicable.length;
+          if (applicable.length) controlDetectionFailed = true;
+          detectionChecks.push({ inspector, state: applicable.length ? 'failed' : 'passed', unexpectedFindings: applicable.length });
         }
+        expectedState = detectionChecks.some(item => item.state === 'failed') ? 'failed' : detectionChecks.every(item => item.state === 'passed') ? 'passed' : detectionChecks.some(item => item.state === 'passed') ? 'partial' : 'not_run';
       } else if (expectation.mode === 'finding' || expectation.mode === 'findings') {
-        const externalTarget = externalIds.includes(expectation.inspector);
-        const inspectorWasRun = externalTarget ? round?.results.some(result => result.inspector === expectation.inspector) === true : true;
-        const expectedItems = expectation.mode === 'finding' ? [expectation] : expectation.values.map(value => ({ ...expectation, value }));
-        if (!inspectorWasRun) {
-          expectedState = 'not_run'; detectionChecksSkipped++;
-        } else {
-          const targetFindings = findings.filter(item => item.inspector === expectation.inspector);
-          const matched = expectedItems.map(item => targetFindings.find(finding => expectedMatch(finding, item)));
-          const missing = matched.filter(item => !item).length;
-          const expectedCount = matched.filter(Boolean).length;
-          const unmatched = findings.filter(finding => !expectedItems.some(item => finding.inspector === expectation.inspector && expectedMatch(finding, item)));
-          expectedDetections += expectedItems.length; detectionChecksRun++;
-          if (missing) detectionFailures++;
-          unexpectedFindings += unmatched.length;
-          if (unmatched.length) detectionFailures++;
-          expectedState = missing || unmatched.length ? 'failed' : 'passed';
-          if (expectation.secretMustNotAppear && JSON.stringify(findings).includes('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')) throw new Error('synthetic_secret_leak');
-          if (expectation.secretMustNotAppear && JSON.stringify(round?.results).includes('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')) throw new Error('synthetic_secret_leak_in_results');
-          if (expectation.mode === 'findings' && expectedCount !== expectedItems.length) throw new Error(`expected_detection_accounting:${spec.id}:${matched.map(Boolean).join(',')}`);
+        const expectedGroups = new Map();
+        for (const group of [expectation, ...(expectation.additionalExpectations ?? [])]) {
+          const items = group.mode === 'findings' ? group.values.map(value => ({ ...group, value })) : [group];
+          expectedGroups.set(group.inspector, [...(expectedGroups.get(group.inspector) ?? []), ...items]);
         }
+        for (const [inspector, expectedItems] of expectedGroups) {
+          if (selection.inspector && selection.inspector !== inspector) { expectationsNotRun++; detectionChecks.push({ inspector, state: 'not_run', reason: 'inspector_not_selected' }); continue; }
+          const result = round?.results.find(item => item.inspector === inspector);
+          const local = localSummaries.find(item => item.inspector === inspector && visibleLocalInspectors.has(inspector));
+          if (!result && !local) { expectationsNotRun++; detectionChecks.push({ inspector, state: 'not_run' }); continue; }
+          if (result?.status === 'failed') { expectationsNotRun++; detectionChecks.push({ inspector, state: 'not_run', reason: 'operational_failure' }); continue; }
+          detectionChecksRun++; expectedDetectionsChecked += expectedItems.length;
+          const targetFindings = findings.filter(item => item.inspector === inspector);
+          const matchedIndices = new Set();
+          const matched = expectedItems.map(item => {
+            const index = targetFindings.findIndex((finding, candidate) => !matchedIndices.has(candidate) && expectedMatch(finding, item));
+            if (index >= 0) matchedIndices.add(index);
+            return index >= 0 ? targetFindings[index] : undefined;
+          });
+          const missing = matched.filter(item => !item).length;
+          const unmatched = targetFindings.filter((_, index) => !matchedIndices.has(index));
+          expectedDetectionsMissing += missing;
+          unexpectedFindings += unmatched.length;
+          if (missing || unmatched.length) controlDetectionFailed = true;
+          detectionChecks.push({ inspector, state: missing || unmatched.length ? 'failed' : 'passed', expected: expectedItems.length, missing, unexpectedFindings: unmatched.length, matches: matched.filter(Boolean) });
+        }
+        expectedState = detectionChecks.some(item => item.state === 'failed') ? 'failed' : detectionChecks.every(item => item.state === 'passed') ? 'passed' : detectionChecks.some(item => item.state === 'passed') ? 'partial' : 'not_run';
       } else if (expectation.mode === 'ingestion-rejection') expectedState = 'validated';
 
       const failedInspectors = (round?.results ?? []).filter(result => result.status === 'failed');
@@ -184,10 +208,14 @@ async function main() {
         coverage: result.coverage, limitations: result.limitations, configurationSha256: result.configurationSha256,
         rulesSha256: result.rulesSha256, evidence: result.evidence.map(({ sha256, bytes: size, mediaType, private: isPrivate }) => ({ sha256, bytes: size, mediaType, private: isPrivate })),
       }));
-      for (const local of localSummaries) if (!scannerSummary.some(item => item.inspector === local.inspector)) scannerSummary.push(local);
+      for (const local of localSummaries) if (visibleLocalInspectors.has(local.inspector) && !scannerSummary.some(item => item.inspector === local.inspector)) scannerSummary.push(local);
+      if (expectation.secretMustNotAppear) assertControlSecretAbsent(JSON.stringify({ findings, inspectors: scannerSummary }), (round?.results ?? []).flatMap(result => result.evidence.map(reference => ({ bytes: round.evidenceStore.get(reference) }))));
+      const controlFailed = failedInspectors.length > 0 || controlDetectionFailed;
+      const controlPartial = !controlFailed && detectionChecks.some(item => item.state === 'not_run');
+      if (controlFailed) controlsFailed++; else if (controlPartial) controlsPartial++; else controlsPassed++;
       selectedResults.push({
-        id: spec.id, inputSha256, packageBytes: bytes.length, ingestion: { state: ingestion.status, reason: 'reason' in ingestion ? ingestion.reason : null, originalPreserved: true },
-        detection: { state: expectedState, expected: expectation, matches: expectation.inspector && expectation.inspector !== 'all' ? findings.filter(item => item.inspector === expectation.inspector) : [] },
+        id: spec.id, state: controlFailed ? 'failed' : controlPartial ? 'partial' : 'passed', inputSha256, packageBytes: bytes.length, ingestion: { state: ingestion.status, reason: 'reason' in ingestion ? ingestion.reason : null, originalPreserved: true },
+        detection: { state: expectedState, expected: expectation, checks: detectionChecks, matches: findings },
         inspectors: scannerSummary, resource: { elapsedMs: Math.round(performance.now() - started), userCpuMicros: process.resourceUsage().userCPUTime - usageBefore.userCPUTime,
           systemCpuMicros: process.resourceUsage().systemCPUTime - usageBefore.systemCPUTime, processMaxRssKiB: process.resourceUsage().maxRSS,
           cpuAndRssScope: 'Node.js runner process; external child CPU/RSS not measured by this runner', ...(round ? { budget: round.budget } : { budget: 'not-run' }) },
@@ -196,15 +224,15 @@ async function main() {
   }
   const report = {
     schemaVersion: 'covil-control-run-v1', mode: process.env.COVIL_CONTROL_REAL === '1' ? 'real-scanner-opt-in' : 'structural-and-local-simulated-ca',
-    overall: operationFailures || detectionFailures ? 'failed' : detectionChecksSkipped ? 'partial; real scanner expectations remain untested' : 'controls-passed',
+    overall: controlsFailed ? 'failed' : expectationsNotRun ? 'partial; scanner expectations remain untested' : 'controls-passed',
     approvals: 'none; controls provide no package verdict or complete-coverage claim',
     startedAt: new Date(Date.now() - (performance.now() - overallStart)).toISOString(), elapsedMs: Math.round(performance.now() - overallStart),
     resources: { userCpuMicros: process.resourceUsage().userCPUTime - usageStart.userCPUTime, systemCpuMicros: process.resourceUsage().systemCPUTime - usageStart.systemCPUTime, processMaxRssKiB: process.resourceUsage().maxRSS, cpuAndRssScope: 'Node.js runner process; external child CPU/RSS not measured by this runner' },
-    counts: { controls: selectedResults.length, operationalFailures: operationFailures, expectedDetections: expectedDetections, detectionChecksRun, detectionChecksSkipped, detectionFailures, unexpectedFindings },
+    counts: { controls: selectedResults.length, controlsPassed, controlsFailed, controlsPartial, operationalFailures: operationFailures, expectedDetectionsChecked, expectedDetectionsMissing, detectionChecksRun, expectationsNotRun, unexpectedFindings },
     controls: selectedResults,
   };
   process.stdout.write(`${JSON.stringify(report)}\n`);
-  if (operationFailures || detectionFailures) process.exitCode = 1;
+  if (controlsFailed) process.exitCode = 1;
 }
 
 main().catch(error => {
