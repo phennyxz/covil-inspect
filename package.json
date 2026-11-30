@@ -10,7 +10,9 @@
     "lint": "eslint src test",
     "typecheck": "tsc --noEmit",
     "build": "tsc",
-    "test": "npm run build && node --test dist/test/*.test.js"
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "controls:generate": "node scripts/generate-control-vlgs.mjs",
+    "controls:check": "bash scripts/run-control-battery.sh"
   },
   "devDependencies": {
     "@types/node": "22.20.5",
