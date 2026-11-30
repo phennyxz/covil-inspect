@@ -25,7 +25,7 @@ O runner mede validade estrutural, referências, sinais lexicais publicados, ver
 COVIL_OLLAMA_EXPERIMENTAL=1 COVIL_OLLAMA_MODEL='qwen2.5-coder:1.5b' npm run cognitive
 ```
 
-O script não executa `ollama pull`; o operador seleciona modelo existente. Para comparar candidatos, repetir com cada tag e guardar os relatórios JSON separadamente. Configurações podem ser fixadas com `COVIL_OLLAMA_NUM_CTX`, `COVIL_OLLAMA_NUM_THREAD`, `COVIL_OLLAMA_NUM_PREDICT`, `COVIL_OLLAMA_THINK`, `COVIL_OLLAMA_TIMEOUT_MS` e `COVIL_OLLAMA_KEEP_ALIVE_SECONDS`. O perfil experimental do ASUS S400C usa CPU, dois threads, contexto 4096 e geração até 1024; não é aplicado a outras máquinas.
+O script não executa `ollama pull`; o operador seleciona modelo existente. Para comparar candidatos, repetir com cada tag e guardar os relatórios JSON separadamente. Configurações podem ser fixadas com `COVIL_OLLAMA_NUM_CTX`, `COVIL_OLLAMA_NUM_THREAD`, `COVIL_OLLAMA_NUM_GPU`, `COVIL_OLLAMA_NUM_PREDICT`, `COVIL_OLLAMA_THINK`, `COVIL_OLLAMA_HEADERS_TIMEOUT_MS`, `COVIL_OLLAMA_INACTIVITY_TIMEOUT_MS`, `COVIL_OLLAMA_TIMEOUT_MS` e `COVIL_OLLAMA_KEEP_ALIVE_SECONDS`. GPU layers solicitadas são registradas, mas o runner não declara uso real sem evidência externa. O perfil experimental do ASUS S400C começa com CPU, dois threads, contexto 4096 e geração até 1024; não é aplicado a outras máquinas.
 
 Relatório comparativo em uma execução, para modelos já presentes localmente:
 
@@ -58,3 +58,25 @@ npm run build >/dev/null && COVIL_OLLAMA_EXPERIMENTAL=1 COVIL_OLLAMA_MODEL='qwen
 ```
 
 O relatório JSON ficará em `/tmp/covil-cog001-8k-streaming-report.json`; mensagens de progresso permanecem visíveis no terminal via stderr. Não há download de modelo. A execução continua experimental e os critérios cognitivos permanecem inalterados.
+
+## Diagnóstico de resposta sintética inválida
+
+Somente o runner desta bateria sintética preserva uma resposta JSON que falhou no schema: grava no relatório um trecho UTF-8 limitado a 32 KiB, tamanho original e flag de truncamento, junto de até 40 erros do Ajv (`field`, `constraint` e mensagem). Respostas inválidas por JSON sintaticamente malformado também deixam trecho limitado e diagnóstico de parse. Isso permite rever campos obrigatórios, tipos, enumerações, limites e propriedades extras sem expor ou ampliar a retenção de saídas de inspeções de VLG reais. A validação de produção continua rejeitando resposta inválida sem guardar corpo bruto.
+
+## GPU e Colab
+
+`COVIL_OLLAMA_NUM_GPU=0` é padrão e solicita zero camadas GPU. Valores positivos pedem ao Ollama que tente offload de camadas; o campo de relatório registra apenas `numGpuLayersRequested` e `requested_not_verified`. O número não é prova de uso de GPU. Hardware visível (por exemplo, `nvidia-smi`) também não é prova de que Ollama usou a GPU; salve evidência independente como `ollama ps` se disponível.
+
+O notebook [hom004-cognitive-colab.ipynb](../notebooks/hom004-cognitive-colab.ipynb) prepara Node, repositório e Ollama no runtime efêmero, mostra hardware, permite instalar Ollama 0.40.19 e baixar modelos apenas com flags explícitas, executa um caso ou a bateria sintética completa, compara tags sob configuração idêntica e exporta JSON. A API é fixada em loopback, sem túnel/porta pública, credenciais ou conteúdo de VLG. O notebook não foi executado nesta revisão.
+
+## Registro do COG-001 no ASUS S400C — streaming, contexto 8192
+
+O operador reportou Ollama `0.40.19`, `qwen2.5-coder:1.5b`, CPU, 2 threads, `num_ctx=8192`, saída máxima 1024, timeout de headers 240000 ms e total 900000 ms. A inferência em streaming concluiu em 475900 ms, com `prompt_eval_count=823` e `eval_count=919`, mas o runner classificou `response_schema_invalid`. O JSON foi interpretado; o relatório gerado pela versão usada ainda não preservava resposta/schemaErrors, portanto os campos violados não podem ser recuperados dessa execução. O runner sintético atualizado preservará um trecho limitado e os erros Ajv para a próxima repetição. Este é um resultado operacional concluído com falha estrutural, não uma aprovação cognitiva.
+
+Para investigar a estimativa, reconstituí localmente o mesmo prompt sintético COG-001 e apliquei `countTokens()` com o bundle institucional/schema e configuração 8K: estimativa em bytes/2 = 3559; Ollama reportou 823 tokens efetivamente avaliados. A estimativa é cerca de 4,32 vezes maior. Ela serializa o payload JSON completo, inclusive schema estruturado, mensagens de sistema e escapes, e divide bytes por dois como heurística conservadora; `prompt_eval_count` é a contagem do prompt tokenizado pelo runtime. Essa diferença, sozinha, não prova truncamento nem define a contagem exata de tokens do schema/grammar. Neste caso ambos os testes cabem: estimativa + reserva (3559+1024) = 4583 <= 8192, e uso reportado + reserva (823+1024) = 1847 <= 8192. A proteção prévia e a verificação terminal permanecem; não se reduz contexto nem se aceita como completo um fluxo sem `done:true`, métricas, modelo e resposta válida.
+
+Repetição do caso observado, com arquivo novo para preservar relatórios anteriores:
+
+```bash
+npm run build >/dev/null && COVIL_OLLAMA_EXPERIMENTAL=1 COVIL_OLLAMA_MODEL='qwen2.5-coder:1.5b' COVIL_COGNITIVE_CASE=COG-001 COVIL_OLLAMA_NUM_CTX=8192 COVIL_OLLAMA_NUM_PREDICT=1024 COVIL_OLLAMA_NUM_THREAD=2 COVIL_OLLAMA_NUM_GPU=0 COVIL_OLLAMA_HEADERS_TIMEOUT_MS=240000 COVIL_OLLAMA_INACTIVITY_TIMEOUT_MS=120000 COVIL_OLLAMA_TIMEOUT_MS=900000 node scripts/run-cognitive-battery.mjs > /tmp/covil-cog001-asus-recheck.json
+```

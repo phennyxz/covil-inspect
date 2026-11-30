@@ -45,7 +45,25 @@ test('Ollama endpoint is loopback-only and bounded; hardware profile never claim
   assert.throws(() => validateOllamaConfiguration({ model: 'qwen3.5:2b', baseUrl: 'http://127.0.0.1:11434', numThread: 100 }), /out_of_range/);
   const { LIMITED_HARDWARE_EXPERIMENTAL_PROFILE } = await import('../src/ai/ollama-provider.js');
   assert.equal(LIMITED_HARDWARE_EXPERIMENTAL_PROFILE.homologated, false);
-  assert.equal(LIMITED_HARDWARE_EXPERIMENTAL_PROFILE.cpuOnly, true);
+  assert.equal(LIMITED_HARDWARE_EXPERIMENTAL_PROFILE.numGpu, 0);
+  assert.equal(validateOllamaConfiguration({ model: 'test-model' }).numGpu, 0);
+  assert.equal(validateOllamaConfiguration({ model: 'test-model', numGpu: 16 }).numGpu, 16);
+  assert.throws(() => validateOllamaConfiguration({ model: 'test-model', numGpu: 1.5 }), /out_of_range/);
+  assert.throws(() => validateOllamaConfiguration({ model: 'test-model', numGpu: 1025 }), /out_of_range/);
+});
+
+test('synthetic cognitive runner retains bounded invalid output and reports exact schema fields and constraints', async () => {
+  const { boundedSyntheticResponse, cognitiveSchemaErrors } = await import('../src/ai/cognitive-runner-validation.js');
+  const invalid = { summary: 'synthetic test response', findings: [], ageRating: { suggested: 'not-a-rating', descriptors: [], justification: 'fixture', confidence: 2 }, unexpected: true };
+  const errors = cognitiveSchemaErrors(invalid);
+  assert.ok(errors.some(item => item.field === '/ageRating/suggested' && item.constraint === 'enum'));
+  assert.ok(errors.some(item => item.field === '/ageRating/confidence' && item.constraint === 'maximum'));
+  assert.ok(errors.some(item => item.field === '/' && item.constraint === 'required'));
+  assert.ok(errors.some(item => item.constraint === 'additionalProperties'));
+  const bounded = boundedSyntheticResponse('x'.repeat(40 * 1024));
+  assert.equal(bounded.responseBytes, 40 * 1024);
+  assert.equal(Buffer.byteLength(bounded.excerpt), 32 * 1024);
+  assert.equal(bounded.truncated, true);
 });
 
 test('provider failure diagnostics retain causal transport data while sanitizing endpoints, paths and credentials', async () => {
@@ -63,7 +81,7 @@ test('provider failure diagnostics retain causal transport data while sanitizing
 
 test('Ollama adapter accepts only strict tool request shapes and disables remote redirects', async () => {
   const { OllamaProvider } = await import('../src/ai/ollama-provider.js');
-  const provider = new OllamaProvider({ model: 'test-model' });
+  const provider = new OllamaProvider({ model: 'test-model', numGpu: 6 });
   const originalFetch = globalThis.fetch;
   let posted: Record<string, unknown> | undefined;
   globalThis.fetch = async (input, init) => {
@@ -83,7 +101,7 @@ test('Ollama adapter accepts only strict tool request shapes and disables remote
     assert.equal(response.functionCalls[0]?.name, 'request_complementary_analysis');
     assert.equal(response.inputTokensUsed, 50);
     assert.equal(response.outputTokensUsed, 30);
-    assert.equal((posted?.options as Record<string, unknown>).num_gpu, 0);
+    assert.equal((posted?.options as Record<string, unknown>).num_gpu, 6);
     await provider.generate({ contents: [{ role: 'user', parts: [{ text: 'request' }] },
       { role: 'model', parts: [{ functionCall: { name: 'request_complementary_analysis', args: { inspector: 'covil-ast' } } }] },
       { role: 'user', parts: [{ functionResponse: { name: 'request_complementary_analysis', response: { state: 'completed' } } }] }],

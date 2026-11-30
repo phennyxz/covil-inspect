@@ -13,12 +13,13 @@ export interface OllamaConfiguration {
   inactivityTimeoutMs?: number;
   numCtx?: number;
   numThread?: number;
+  numGpu?: number;
   numPredict?: number;
   think?: boolean;
   keepAlive?: string | number;
 }
 
-export const LIMITED_HARDWARE_EXPERIMENTAL_PROFILE = Object.freeze({ modelCandidates: ['qwen2.5-coder:1.5b', 'deepseek-coder:1.3b', 'qwen3.5:0.8b', 'qwen3.5:2b', 'qwen3.5:4b'], numCtx: 4096, numThread: 2, numPredict: 1024, headersTimeoutMs: 30_000, inactivityTimeoutMs: 120_000, timeoutMs: 600_000, keepAlive: 0, cpuOnly: true as const, homologated: false as const });
+export const LIMITED_HARDWARE_EXPERIMENTAL_PROFILE = Object.freeze({ modelCandidates: ['qwen2.5-coder:1.5b', 'deepseek-coder:1.3b', 'qwen3.5:0.8b', 'qwen3.5:2b', 'qwen3.5:4b'], numCtx: 4096, numThread: 2, numGpu: 0, numPredict: 1024, headersTimeoutMs: 30_000, inactivityTimeoutMs: 120_000, timeoutMs: 600_000, keepAlive: 0, homologated: false as const });
 const APPROVED_OLLAMA_MODELS: Readonly<Record<string, string>> = Object.freeze({});
 
 export function isCognitivelyHomologatedOllamaModel(model: string, digest: string): boolean {
@@ -26,10 +27,10 @@ export function isCognitivelyHomologatedOllamaModel(model: string, digest: strin
 }
 
 export function validateOllamaConfiguration(input: OllamaConfiguration): Required<OllamaConfiguration> {
-  const config = { baseUrl: 'http://127.0.0.1:11434', requestTimeoutMs: 600_000, headersTimeoutMs: 30_000, inactivityTimeoutMs: 120_000, numCtx: 4096, numThread: 2, numPredict: 1024, think: false, keepAlive: 0, ...input };
+  const config = { baseUrl: 'http://127.0.0.1:11434', requestTimeoutMs: 600_000, headersTimeoutMs: 30_000, inactivityTimeoutMs: 120_000, numCtx: 4096, numThread: 2, numGpu: 0, numPredict: 1024, think: false, keepAlive: 0, ...input };
   const url = new URL(config.baseUrl);
   if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]', '::1'].includes(url.hostname) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new TypeError('ollama_endpoint_must_be_loopback_http');
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(config.model) || config.requestTimeoutMs < 1_000 || config.requestTimeoutMs > 1_800_000 || config.headersTimeoutMs < 1_000 || config.headersTimeoutMs > config.requestTimeoutMs || config.inactivityTimeoutMs < 1_000 || config.inactivityTimeoutMs > config.requestTimeoutMs || config.numCtx < 1024 || config.numCtx > 131_072 || config.numThread < 1 || config.numThread > 64 || config.numPredict < 128 || config.numPredict > 16_384 || !(typeof config.keepAlive === 'number' && config.keepAlive >= 0 && config.keepAlive <= 3600 || typeof config.keepAlive === 'string' && /^\d+[smh]$/.test(config.keepAlive))) throw new TypeError('ollama_configuration_out_of_range');
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(config.model) || config.requestTimeoutMs < 1_000 || config.requestTimeoutMs > 1_800_000 || config.headersTimeoutMs < 1_000 || config.headersTimeoutMs > config.requestTimeoutMs || config.inactivityTimeoutMs < 1_000 || config.inactivityTimeoutMs > config.requestTimeoutMs || config.numCtx < 1024 || config.numCtx > 131_072 || config.numThread < 1 || config.numThread > 64 || !Number.isSafeInteger(config.numGpu) || config.numGpu < 0 || config.numGpu > 1024 || config.numPredict < 128 || config.numPredict > 16_384 || !(typeof config.keepAlive === 'number' && config.keepAlive >= 0 && config.keepAlive <= 3600 || typeof config.keepAlive === 'string' && /^\d+[smh]$/.test(config.keepAlive))) throw new TypeError('ollama_configuration_out_of_range');
   return config;
 }
 
@@ -107,7 +108,7 @@ export class OllamaProvider implements AiProvider {
     const payload = { model: this.configuration.model, messages: [{ role: 'system', content: loadInstitutionalInstructions().content }, ...ollamaMessages(contents)],
       stream: true, format: structuredOutputSchema(toolsEnabled), ...(toolsEnabled ? { tools: [toolSchema()] } : {}),
       options: { num_ctx: this.configuration.numCtx, num_thread: this.configuration.numThread,
-        num_predict: Math.min(this.configuration.numPredict, maxOutputTokens), num_gpu: 0 }, keep_alive: this.configuration.keepAlive };
+        num_predict: Math.min(this.configuration.numPredict, maxOutputTokens), num_gpu: this.configuration.numGpu }, keep_alive: this.configuration.keepAlive };
     // Byte-based estimates are intentionally conservative; the runtime-reported prompt count is checked again after inference.
     const estimatedInputTokens = Math.ceil(Buffer.byteLength(JSON.stringify(payload), 'utf8') / 2);
     const outputReserve = Math.min(this.configuration.numPredict, maxOutputTokens);
@@ -141,7 +142,7 @@ export class OllamaProvider implements AiProvider {
         headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: this.configuration.model,
           messages: [{ role: 'system', content: loadInstitutionalInstructions().content }, ...ollamaMessages(request.contents)],
           stream: true, format: structuredOutputSchema(request.toolsEnabled), ...(request.toolsEnabled ? { tools: [toolSchema()] } : {}),
-          options: { num_ctx: this.configuration.numCtx, num_thread: this.configuration.numThread, num_predict: Math.min(this.configuration.numPredict, request.maxOutputTokens), num_gpu: 0 },
+          options: { num_ctx: this.configuration.numCtx, num_thread: this.configuration.numThread, num_predict: Math.min(this.configuration.numPredict, request.maxOutputTokens), num_gpu: this.configuration.numGpu },
           ...(this.configuration.think ? { think: true } : {}), keep_alive: this.configuration.keepAlive }) });
       clearTimeout(headersTimer);
       if (!response.ok) {

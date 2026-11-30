@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -37,4 +38,56 @@ test('critical COG-001 cannot receive even a screening match from keyword repeti
   assert.deepEqual(result.missing, []);
   assert.equal(result.screeningState, 'screening_divergence');
   assert.deepEqual(result.missingSemanticChecks, ['linked_sensitive_egress']);
+});
+
+test('synthetic runner preserves bounded schema-invalid output and detailed errors without claiming GPU execution', async () => {
+  let postedGpuLayers: number | undefined;
+  const server = createServer((request, response) => {
+    if (request.url === '/api/version') { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify({ version: '0.40.19' })); return; }
+    if (request.url === '/api/tags') { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify({ models: [{ name: 'test-model', digest: 'd'.repeat(64) }] })); return; }
+    if (request.url !== '/api/chat') { response.writeHead(404).end(); return; }
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      const payload = JSON.parse(body) as { stream?: boolean; options?: { num_gpu?: number } };
+      assert.equal(payload.stream, true);
+      postedGpuLayers = payload.options?.num_gpu;
+      const invalid = JSON.stringify({ summary: 'synthetic output retained for review', findings: [], ageRating: { suggested: 'not-a-rating', descriptors: [], justification: 'synthetic', confidence: 2 }, unexpected: true });
+      response.writeHead(200, { 'content-type': 'application/x-ndjson' });
+      response.write(`${JSON.stringify({ model: 'test-model', message: { content: invalid }, done: false })}\n`);
+      response.end(`${JSON.stringify({ model: 'test-model', message: {}, done: true, prompt_eval_count: 823, eval_count: 919 })}\n`);
+    });
+  });
+  await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  try {
+    const child = spawn(process.execPath, ['scripts/run-cognitive-battery.mjs'], { cwd: root,
+      env: { ...process.env, COVIL_OLLAMA_EXPERIMENTAL: '1', COVIL_OLLAMA_MODEL: 'test-model', COVIL_OLLAMA_URL: `http://127.0.0.1:${address.port}`,
+        COVIL_COGNITIVE_CASE: 'COG-001', COVIL_OLLAMA_NUM_CTX: '8192', COVIL_OLLAMA_NUM_THREAD: '2', COVIL_OLLAMA_NUM_GPU: '3',
+        COVIL_OLLAMA_NUM_PREDICT: '1024', COVIL_OLLAMA_HEADERS_TIMEOUT_MS: '2000', COVIL_OLLAMA_INACTIVITY_TIMEOUT_MS: '2000', COVIL_OLLAMA_TIMEOUT_MS: '10000' } });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+    const status = await new Promise<number | null>((resolveExit, rejectExit) => {
+      const timeout = setTimeout(() => child.kill('SIGKILL'), 20_000);
+      child.once('error', rejectExit);
+      child.once('close', code => { clearTimeout(timeout); resolveExit(code); });
+    });
+    assert.equal(status, 2, `${stderr}\n${stdout}`);
+    const report = JSON.parse(stdout) as { configuration: { numGpuLayersRequested: number; gpuUse: string }; results: Array<{ state: string; reason?: string; schemaErrors?: Array<{ field: string; constraint: string }>; invalidResponse?: { syntheticFixtureOnly: boolean; responseBytes: number; truncated: boolean; excerpt: string }; estimatedInputTokens: number; inputTokens: number; outputTokens: number }> };
+    const result = report.results[0]!;
+    assert.equal(postedGpuLayers, 3);
+    assert.equal(report.configuration.numGpuLayersRequested, 3);
+    assert.equal(report.configuration.gpuUse, 'requested_not_verified');
+    assert.equal(result.state, 'operational_failure');
+    assert.equal(result.reason, 'response_schema_invalid');
+    assert.ok(result.schemaErrors?.some(error => error.field === '/ageRating/suggested' && error.constraint === 'enum'));
+    assert.ok(result.schemaErrors?.some(error => error.constraint === 'additionalProperties'));
+    assert.equal(result.invalidResponse?.syntheticFixtureOnly, true);
+    assert.match(result.invalidResponse?.excerpt ?? '', /synthetic output retained/);
+    assert.deepEqual([result.estimatedInputTokens, result.inputTokens, result.outputTokens], [3555, 823, 919]);
+  } finally { await new Promise<void>(resolveClose => server.close(() => resolveClose())); }
 });
