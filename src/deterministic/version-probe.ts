@@ -7,6 +7,7 @@ import { classifyProcessFailure } from './failure-diagnostic.js';
 import type { FailureDiagnosticCode } from './failure-diagnostic.js';
 import type { InspectorId } from './contracts.js';
 import type { ProcessResourceLimits } from './resource-limits.js';
+import { usrMergeRuntimeMountArgs } from './runtime-mounts.js';
 
 type ExternalInspector = Exclude<InspectorId, 'covil-ast' | 'text'>;
 const executables: Readonly<Record<ExternalInspector, string>> = Object.freeze({
@@ -20,7 +21,7 @@ export type ProbeResult = { status: 'completed'; output: Buffer } | { status: 'f
 /** Fixed, inspectable sandbox argv; VLG paths never participate in version probes. */
 export function versionProbeArgv(id: ExternalInspector, limits: ProcessResourceLimits, cwd = process.cwd()): string[] {
   const args = [`--as=${limits.addressSpaceBytes}`, `--cpu=${limits.cpuSeconds}`, `--nproc=${limits.nproc}`, '--', '/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
-    '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chdir', '/tmp',
+    '--ro-bind', '/usr', '/usr', ...usrMergeRuntimeMountArgs(), '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chdir', '/tmp',
     '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin'];
   if (id === 'semgrep') args.push('--dir', '/tmp/home', '--dir', '/tmp/home/.config', '--setenv', 'HOME', '/tmp/home', '--setenv', 'XDG_CONFIG_HOME', '/tmp/home/.config', '--setenv', 'SEMGREP_SETTINGS_FILE', '/tmp/home/settings.yml', '--setenv', 'SEMGREP_SEND_METRICS', 'off');
   if (id === 'retirejs') {

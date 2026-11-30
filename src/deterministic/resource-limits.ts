@@ -9,7 +9,8 @@ const addressSpaceByInspector: Readonly<Record<Exclude<InspectorId, 'covil-ast' 
   clamav: 2_147_483_648,
   yara: 2_147_483_648,
   'osv-scanner': 4_294_967_296,
-  gitleaks: 2_147_483_648,
+  // Gitleaks 8.30.1 initializes wazero with a 4 GiB virtual allocation; exact 4 GiB is insufficient once process mappings are included.
+  gitleaks: 8_589_934_592,
   retirejs: 8_589_934_592,
   semgrep: 4_294_967_296,
 });

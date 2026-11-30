@@ -5,6 +5,7 @@ import { nodeRuntime, retireRuntimeMountArgs, RETIRE_CLI_PATH } from './node-run
 import { isNamespaceSetupFailure } from './sandbox-failure.js';
 import { processResourceLimits } from './resource-limits.js';
 import { classifyProcessFailure } from './failure-diagnostic.js';
+import { usrMergeRuntimeMountArgs } from './runtime-mounts.js';
 
 export type ScanRequest =
   | { kind: 'clamav'; inputDirectory: string; databaseDirectory: string; certificateDirectory: string }
@@ -31,7 +32,7 @@ export async function runScan(request: ScanRequest, signal?: AbortSignal, budget
   if (!resourceResult.valid) return { code: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), failure: 'invalid_resource_config' };
   const limits = resourceResult.limits;
   const args = [`--as=${limits.addressSpaceBytes}`, `--cpu=${limits.cpuSeconds}`, `--nproc=${limits.nproc}`, '--', '/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
-    '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--ro-bind', request.inputDirectory, '/input'];
+    '--ro-bind', '/usr', '/usr', ...usrMergeRuntimeMountArgs(), '--ro-bind', request.inputDirectory, '/input'];
   if (request.kind === 'clamav') args.push('--ro-bind', request.databaseDirectory, '/db', '--dir', '/etc', '--dir', '/etc/clamav', '--ro-bind', request.certificateDirectory, '/etc/clamav/certs');
   if (request.kind === 'yara' || request.kind === 'semgrep') args.push('--ro-bind', request.rulesDirectory, '/rules');
   if (request.kind === 'osv-scanner') args.push('--ro-bind', request.databaseDirectory, '/db');
