@@ -1,0 +1,57 @@
+import { FunctionCallingConfigMode, GoogleGenAI, ThinkingLevel, type Content, type FunctionDeclaration, type Tool } from '@google/genai';
+import outputSchema from '../schemas/ai-analysis.schema.json' with { type: 'json' };
+import type { GeminiConfiguration, GeminiProvider, AiProviderRequest, AiProviderResponse } from './contracts.js';
+import { validateGeminiConfiguration } from './contracts.js';
+import { INSTITUTIONAL_INSTRUCTIONS } from './prompt.js';
+
+export const COMPLEMENTARY_TOOL_DECLARATION: FunctionDeclaration = {
+  name: 'request_complementary_analysis',
+  description: 'Request one bounded local analysis. The orchestrator validates and may refuse it; this function cannot execute commands or access the host directly.',
+  parametersJsonSchema: {
+    type: 'object', additionalProperties: false,
+    required: ['inspector', 'operation', 'scope', 'justification', 'question'],
+    properties: {
+      inspector: { type: 'string', enum: ['clamav', 'yara', 'osv-scanner', 'gitleaks', 'retirejs', 'semgrep', 'covil-ast', 'context'] },
+      operation: { type: 'string', enum: ['analyze', 'retrieve'] },
+      scope: { type: 'object', additionalProperties: false, required: ['fileRefs'], properties: { fileRefs: { type: 'array', minItems: 1, maxItems: 12, uniqueItems: true, items: { type: 'string' } } } },
+      justification: { type: 'string', minLength: 1, maxLength: 1000 },
+      question: { type: 'string', minLength: 1, maxLength: 1000 },
+    },
+  },
+};
+
+function registeredTool(): Tool {
+  return { functionDeclarations: [COMPLEMENTARY_TOOL_DECLARATION] };
+}
+
+export class VertexGeminiProvider implements GeminiProvider {
+  readonly providerId = 'vertex-ai' as const;
+  private readonly client: GoogleGenAI;
+  readonly configuration: Required<GeminiConfiguration>;
+
+  constructor(configuration: GeminiConfiguration) {
+    this.configuration = validateGeminiConfiguration(configuration);
+    this.client = new GoogleGenAI({ vertexai: true, project: this.configuration.project, location: this.configuration.location,
+      apiVersion: 'v1', httpOptions: { timeout: this.configuration.requestTimeoutMs, retryOptions: { attempts: 1 } } });
+  }
+
+  async countTokens(contents: Content[], toolsEnabled: boolean, signal: AbortSignal): Promise<number> {
+    const response = await this.client.models.countTokens({ model: this.configuration.model, contents,
+      config: { systemInstruction: INSTITUTIONAL_INSTRUCTIONS, abortSignal: signal, ...(toolsEnabled ? { tools: [registeredTool()] } : {}) } });
+    if (!Number.isSafeInteger(response.totalTokens) || response.totalTokens! < 0) throw new Error('vertex_token_count_invalid');
+    return response.totalTokens!;
+  }
+
+  async generate(request: AiProviderRequest): Promise<AiProviderResponse> {
+    const response = await this.client.models.generateContent({ model: this.configuration.model, contents: request.contents,
+      config: { systemInstruction: INSTITUTIONAL_INSTRUCTIONS, abortSignal: request.signal, temperature: 0.1,
+        maxOutputTokens: request.maxOutputTokens, candidateCount: 1, responseMimeType: 'application/json', responseJsonSchema: outputSchema,
+        ...(request.toolsEnabled ? { tools: [registeredTool()] } : {}),
+        ...(request.toolsEnabled ? { toolConfig: { functionCallingConfig: { mode: FunctionCallingConfigMode.AUTO } } } : {}),
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } });
+    const candidate = response.candidates?.[0];
+    return { ...(response.text === undefined ? {} : { text: response.text }), functionCalls: response.functionCalls ?? [],
+      ...(response.modelVersion === undefined ? {} : { modelVersion: response.modelVersion }), ...(response.usageMetadata === undefined ? {} : { usage: response.usageMetadata }),
+      ...(candidate?.content === undefined ? {} : { candidateContent: candidate.content }) };
+  }
+}

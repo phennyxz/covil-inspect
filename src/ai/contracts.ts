@@ -1,0 +1,170 @@
+import { createHash } from 'node:crypto';
+import type { Content, FunctionCall, GenerateContentResponseUsageMetadata } from '@google/genai';
+import type { InspectorId, InspectorResult } from '../deterministic/contracts.js';
+
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+export const HOM004_RESULT_SCHEMA_VERSION = 'covil.hom004.analysis/1.0';
+export const HOM004_POLICY_VERSION = 'covil-inspection-policy/1.0';
+export const HOM004_PROMPT_VERSION = 'covil-hom004-contextual-inspector/1.0';
+
+export interface GeminiConfiguration {
+  project: string;
+  location: string;
+  model: string;
+  requestTimeoutMs?: number;
+  maxWallMs?: number;
+  maxInputTokens?: number;
+  maxOutputTokens?: number;
+  maxTotalOutputTokens?: number;
+  maxGenerationCalls?: number;
+  maxRetries?: number;
+  maxComplementaryAnalyses?: number;
+  maxContextBytes?: number;
+  maxEstimatedCostUsd?: number;
+}
+
+export const DEFAULT_GEMINI_CONFIGURATION = Object.freeze({
+  requestTimeoutMs: 120_000,
+  maxWallMs: 600_000,
+  maxInputTokens: 400_000,
+  maxOutputTokens: 8192,
+  maxTotalOutputTokens: 24_576,
+  maxGenerationCalls: 5,
+  maxRetries: 1,
+  maxComplementaryAnalyses: 3,
+  maxContextBytes: 384 * 1024,
+  maxEstimatedCostUsd: 0.75,
+});
+
+export interface ComplementaryRequest {
+  inspector: InspectorId | 'context';
+  operation: 'analyze' | 'retrieve';
+  fileRefs: string[];
+  justification: string;
+  question: string;
+}
+
+export interface ComplementaryRecord extends ComplementaryRequest {
+  state: 'accepted' | 'refused' | 'completed' | 'partial' | 'failed';
+  reason?: string;
+  resultSummary?: unknown;
+}
+
+export interface AiBudgetSnapshot {
+  elapsedMs: number;
+  countTokenRequests: number;
+  generationCalls: number;
+  retryAttempts: number;
+  inputTokens: number;
+  outputTokens: number;
+  complementaryAnalyses: number;
+  maxWallMs: number;
+  maxInputTokens: number;
+  maxOutputTokensPerCall: number;
+  maxTotalOutputTokens: number;
+  maxGenerationCalls: number;
+  maxComplementaryAnalyses: number;
+  estimatedCostUsd: number;
+  maxEstimatedCostUsd: number;
+  inputUsdPerMillionTokens: number;
+  outputUsdPerMillionTokens: number;
+}
+
+export const APPROVED_GEMINI_MODELS = Object.freeze({
+  'gemini-3.8-flash': { global: { inputUsdPerMillionTokens: 0.75, outputUsdPerMillionTokens: 3.75 }, regional: { inputUsdPerMillionTokens: 0.825, outputUsdPerMillionTokens: 4.125 } },
+  'gemini-3.5-flash': { global: { inputUsdPerMillionTokens: 1.5, outputUsdPerMillionTokens: 9.0 }, regional: { inputUsdPerMillionTokens: 1.65, outputUsdPerMillionTokens: 9.9 } },
+  'gemini-3.5-flash-lite': { global: { inputUsdPerMillionTokens: 0.3, outputUsdPerMillionTokens: 2.5 }, regional: { inputUsdPerMillionTokens: 0.33, outputUsdPerMillionTokens: 2.75 } },
+});
+
+export interface AiProviderRequest {
+  contents: Content[];
+  signal: AbortSignal;
+  maxOutputTokens: number;
+  toolsEnabled: boolean;
+}
+
+export interface AiProviderResponse {
+  text?: string;
+  functionCalls: FunctionCall[];
+  modelVersion?: string;
+  usage?: GenerateContentResponseUsageMetadata;
+  candidateContent?: Content;
+}
+
+export interface GeminiProvider {
+  readonly providerId: 'vertex-ai';
+  countTokens(contents: Content[], toolsEnabled: boolean, signal: AbortSignal): Promise<number>;
+  generate(request: AiProviderRequest): Promise<AiProviderResponse>;
+}
+
+export interface Hom004Finding {
+  id: string;
+  kind: 'contextual_interpretation' | 'unconfirmed_hypothesis';
+  category: string;
+  title: string;
+  severity: 'informational' | 'low' | 'medium' | 'high' | 'critical' | 'unknown';
+  confidence: number;
+  summary: string;
+  justification: string;
+  locations: Array<{ fileRef: string; path: string; line?: number; column?: number }>;
+  evidenceRefs: string[];
+  deterministicFindingRefs: string[];
+}
+
+export interface Hom004AnalysisResult {
+  schemaVersion: typeof HOM004_RESULT_SCHEMA_VERSION;
+  inspectionId: string;
+  objectSha256: string;
+  provider: 'vertex-ai';
+  model: string;
+  modelVersion: string | null;
+  promptVersion: string;
+  promptSha256: string;
+  policyVersion: string;
+  policySha256: string;
+  configurationSha256: string;
+  state: 'completed' | 'partial' | 'failed';
+  failure: string | null;
+  summary: string;
+  deterministicResults: InspectorResult[];
+  context: { sha256: string; includedFiles: number; omittedFiles: number; includedBytes: number; omittedBytes: number; deterministicFindingsIncluded: number; deterministicFindingsOmitted: number; redactedFiles: number; limitations: string[] };
+  findings: Hom004Finding[];
+  behaviorAssessments: Array<{ topic: string; state: 'consistent' | 'concern' | 'unresolved' | 'not_applicable'; summary: string; fileRefs: string[]; evidenceRefs: string[] }>;
+  uncertainties: string[];
+  limitations: string[];
+  ageRating: { suggested: 'none' | 'L' | '10' | '12' | '14' | '16' | '18'; descriptors: string[]; justification: string; confidence: number };
+  complementaryAnalyses: ComplementaryRecord[];
+  metrics: { startedAt: string; completedAt: string; durationMs: number; budget: AiBudgetSnapshot };
+}
+
+export function sha256Hex(value: string | Uint8Array): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+export function validateGeminiConfiguration(config: GeminiConfiguration): Required<GeminiConfiguration> {
+  const result = { ...DEFAULT_GEMINI_CONFIGURATION, ...config };
+  if (!/^[a-z][a-z0-9-]{4,62}$/.test(result.project) || !/^[a-z0-9-]{1,63}$/.test(result.location)) throw new TypeError('invalid_vertex_configuration');
+  if (!(result.model in APPROVED_GEMINI_MODELS)) throw new TypeError('unsupported_or_preview_model_id');
+  for (const [key, value] of Object.entries(result)) {
+    if (key === 'project' || key === 'location' || key === 'model') continue;
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError('invalid_gemini_budget_configuration');
+  }
+  if (result.requestTimeoutMs < 1_000 || result.requestTimeoutMs > 300_000 || result.maxWallMs < result.requestTimeoutMs || result.maxWallMs > 1_800_000 || result.maxInputTokens < 1_000 || result.maxInputTokens > 900_000 || result.maxOutputTokens < 256 || result.maxOutputTokens > 65_536 || result.maxTotalOutputTokens < result.maxOutputTokens || result.maxTotalOutputTokens > 100_000 || result.maxGenerationCalls < 1 || result.maxGenerationCalls > 8 || result.maxRetries < 0 || result.maxRetries > 2 || result.maxComplementaryAnalyses < 0 || result.maxComplementaryAnalyses > 3 || result.maxContextBytes < 16_384 || result.maxContextBytes > 2 * 1024 * 1024 || result.maxEstimatedCostUsd <= 0 || result.maxEstimatedCostUsd > 5) throw new TypeError('gemini_budget_out_of_range');
+  return result;
+}
+
+export function summarizeInspectorResult(result: InspectorResult) {
+  return {
+    inspector: result.inspector,
+    version: result.version,
+    status: result.status,
+    inputSha256: result.inputSha256,
+    configurationSha256: result.configurationSha256,
+    rulesSha256: result.rulesSha256,
+    observedAt: result.observedAt,
+    findings: result.findings,
+    coverage: result.coverage,
+    limitations: result.limitations,
+    evidence: result.evidence,
+  };
+}
