@@ -89,6 +89,7 @@ export function ollamaProviderFromEnvironment(env: NodeJS.ProcessEnv = process.e
   };
   const configuration: OllamaConfiguration = { model: env.COVIL_OLLAMA_MODEL,
     ...(env.COVIL_OLLAMA_URL ? { baseUrl: env.COVIL_OLLAMA_URL } : {}), requestTimeoutMs: integer('COVIL_OLLAMA_TIMEOUT_MS', 600_000),
+    headersTimeoutMs: integer('COVIL_OLLAMA_HEADERS_TIMEOUT_MS', 30_000), inactivityTimeoutMs: integer('COVIL_OLLAMA_INACTIVITY_TIMEOUT_MS', 120_000),
     numCtx: integer('COVIL_OLLAMA_NUM_CTX', 4096), numThread: integer('COVIL_OLLAMA_NUM_THREAD', 2), numPredict: integer('COVIL_OLLAMA_NUM_PREDICT', 1024),
     think: env.COVIL_OLLAMA_THINK === '1', keepAlive: integer('COVIL_OLLAMA_KEEP_ALIVE_SECONDS', 0) };
   return new OllamaProvider(configuration);

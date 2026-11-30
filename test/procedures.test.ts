@@ -4,6 +4,17 @@ import { loadInstitutionalInstructions, selectProcedures, verifyProcedureResourc
 import { validateOllamaConfiguration } from '../src/ai/ollama-provider.js';
 import type { LocalRound } from '../src/deterministic/local-round.js';
 
+function ollamaStream(events: unknown[], splitAt?: number): Response {
+  const encoded = new TextEncoder().encode(events.map(event => `${JSON.stringify(event)}\n`).join(''));
+  const boundaries = splitAt ? [encoded.slice(0, splitAt), encoded.slice(splitAt)] : [encoded];
+  return new Response(new ReadableStream({ start(controller) { for (const chunk of boundaries) controller.enqueue(chunk); controller.close(); } }),
+    { status: 200, headers: { 'content-type': 'application/x-ndjson' } });
+}
+
+function finalEvent(model = 'test-model', message: Record<string, unknown> = {}) {
+  return { model, message, done: true, prompt_eval_count: 50, eval_count: 30 };
+}
+
 test('institutional instruction and ten procedural resources are explicitly loaded and versioned', () => {
   assert.equal(verifyProcedureResources(), true);
   const instruction = loadInstitutionalInstructions();
@@ -37,6 +48,19 @@ test('Ollama endpoint is loopback-only and bounded; hardware profile never claim
   assert.equal(LIMITED_HARDWARE_EXPERIMENTAL_PROFILE.cpuOnly, true);
 });
 
+test('provider failure diagnostics retain causal transport data while sanitizing endpoints, paths and credentials', async () => {
+  const { providerFailureDiagnostic } = await import('../src/ai/provider-diagnostics.js');
+  const failure = Object.assign(new TypeError('fetch failed for http://127.0.0.1:11434/api/chat at /home/operator/private'), {
+    code: 'UND_ERR_HEADERS_TIMEOUT', cause: Object.assign(new Error('Bearer supersecret ya29.abcd /tmp/private'), { code: 'ETIMEDOUT' }),
+  });
+  const diagnostic = providerFailureDiagnostic(failure);
+  assert.equal(diagnostic.type, 'TypeError');
+  assert.equal(diagnostic.code, 'UND_ERR_HEADERS_TIMEOUT');
+  assert.match(diagnostic.message, /fetch failed for \[endpoint\] at \[local-path\]/);
+  assert.match(diagnostic.causeMessage ?? '', /Bearer \[redacted\] \[credential\] \[local-path\]/);
+  assert.doesNotMatch(JSON.stringify(diagnostic), /supersecret|127\.0\.0\.1|operator|abcd/);
+});
+
 test('Ollama adapter accepts only strict tool request shapes and disables remote redirects', async () => {
   const { OllamaProvider } = await import('../src/ai/ollama-provider.js');
   const provider = new OllamaProvider({ model: 'test-model' });
@@ -49,7 +73,9 @@ test('Ollama adapter accepts only strict tool request shapes and disables remote
     assert.equal(url, 'http://127.0.0.1:11434/api/chat');
     assert.equal(init?.redirect, 'error');
     posted = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    return new Response(JSON.stringify({ model: 'test-model', message: { content: JSON.stringify({ summary: 'Tool call requested.', findings: [], behaviorAssessments: [], uncertainties: [], limitations: [], ageRating: { suggested: 'none', descriptors: [], justification: 'No rating.', confidence: 0 }, toolRequests: [{ name: 'request_complementary_analysis', arguments: { inspector: 'covil-ast', operation: 'analyze', scope: { fileRefs: ['file-00001'] }, justification: 'Clarify static capability use.', question: 'Which capability is referenced?' } }] }) }, prompt_eval_count: 50, eval_count: 30 }), { status: 200, headers: { 'content-type': 'application/json' } });
+    const content = JSON.stringify({ summary: 'Tool call requested.', findings: [], behaviorAssessments: [], uncertainties: [], limitations: [], ageRating: { suggested: 'none', descriptors: [], justification: 'No rating.', confidence: 0 }, toolRequests: [{ name: 'request_complementary_analysis', arguments: { inspector: 'covil-ast', operation: 'analyze', scope: { fileRefs: ['file-00001'] }, justification: 'Clarify static capability use.', question: 'Which capability is referenced?' } }] });
+    return ollamaStream([{ model: 'test-model', message: { content: content.slice(0, 24) }, done: false },
+      { model: 'test-model', message: { content: content.slice(24) }, done: false }, finalEvent() ], 17);
   };
   try {
     const response = await provider.generate({ contents: [{ role: 'user', parts: [{ text: 'untrusted test data' }] }], signal: AbortSignal.timeout(1000), maxOutputTokens: 256, toolsEnabled: true });
@@ -101,9 +127,112 @@ test('Ollama rejects estimated or reported prompt usage that cannot fit num_ctx 
     const url = String(input);
     if (url.endsWith('/api/version')) return new Response(JSON.stringify({ version: '0.40.19' }), { status: 200 });
     if (url.endsWith('/api/tags')) return new Response(JSON.stringify({ models: [{ name: 'test-model', digest: 'b'.repeat(64) }] }), { status: 200 });
-    return new Response(JSON.stringify({ model: 'test-model', message: { content: '{}' }, prompt_eval_count: 3500, eval_count: 12 }), { status: 200 });
+    return ollamaStream([{ model: 'test-model', message: { content: '{}' }, done: true, prompt_eval_count: 3500, eval_count: 12 }]);
   };
   try {
     await assert.rejects(provider.generate({ contents: [{ role: 'user', parts: [{ text: 'small request' }] }], signal, maxOutputTokens: 1024, toolsEnabled: false }), /provider_context_exceeded/);
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test('Ollama NDJSON stream merges split native tool call names and arguments and reports progress', async () => {
+  const { OllamaProvider } = await import('../src/ai/ollama-provider.js');
+  const provider = new OllamaProvider({ model: 'test-model' });
+  const originalFetch = globalThis.fetch;
+  const progress: Array<{ elapsedMs: number; inputTokens?: number; outputTokens?: number }> = [];
+  globalThis.fetch = async input => {
+    const url = String(input);
+    if (url.endsWith('/api/version')) return new Response(JSON.stringify({ version: '0.40.19' }));
+    if (url.endsWith('/api/tags')) return new Response(JSON.stringify({ models: [{ name: 'test-model', digest: 'b'.repeat(64) }] }));
+    const events = [
+      { model: 'test-model', message: { content: '{"summary":"streamed' }, done: false },
+      { model: 'test-model', message: { content: '","findings":[],"behaviorAssessments":[],"uncertainties":[],"limitations":[],"ageRating":{"suggested":"none","descriptors":[],"justification":"none","confidence":0}}', tool_calls: [{ function: { name: 'request_complementary_analysis', arguments: '{"inspector":"covil-' } }] }, done: false },
+      { model: 'test-model', message: { tool_calls: [{ function: { name: 'request_complementary_analysis', arguments: 'ast","operation":"analyze"}' } }] }, done: false },
+      finalEvent(),
+    ];
+    return ollamaStream(events, 13);
+  };
+  try {
+    const response = await provider.generate({ contents: [{ role: 'user', parts: [{ text: 'test' }] }], signal: AbortSignal.timeout(1000), maxOutputTokens: 256, toolsEnabled: true,
+      onProgress: item => progress.push(item) });
+    assert.match(response.text ?? '', /streamed/);
+    assert.equal(response.functionCalls[0]?.name, 'request_complementary_analysis');
+    assert.deepEqual(response.functionCalls[0]?.args, { inspector: 'covil-ast', operation: 'analyze' });
+    assert.ok(progress.length >= 1);
+    assert.deepEqual([response.inputTokensUsed, response.outputTokensUsed], [50, 30]);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('Ollama stream rejects missing terminal event, missing metrics, malformed NDJSON and excessive output tokens', async () => {
+  const { OllamaProvider } = await import('../src/ai/ollama-provider.js');
+  const provider = new OllamaProvider({ model: 'test-model', numCtx: 8192, numPredict: 256 });
+  const originalFetch = globalThis.fetch;
+  let mode = 'incomplete';
+  globalThis.fetch = async input => {
+    const url = String(input);
+    if (url.endsWith('/api/version')) return new Response(JSON.stringify({ version: '0.40.19' }));
+    if (url.endsWith('/api/tags')) return new Response(JSON.stringify({ models: [{ name: 'test-model', digest: 'b'.repeat(64) }] }));
+    if (mode === 'malformed') return new Response('{not-json}\n');
+    if (mode === 'missing_metrics') return ollamaStream([{ model: 'test-model', message: { content: '{}' }, done: true }]);
+    if (mode === 'too_many_tokens') return ollamaStream([{ model: 'test-model', message: { content: '{}' }, done: true, prompt_eval_count: 50, eval_count: 257 }]);
+    return ollamaStream([{ model: 'test-model', message: { content: '{}' }, done: false }]);
+  };
+  const request = () => provider.generate({ contents: [{ role: 'user', parts: [{ text: 'test' }] }], signal: AbortSignal.timeout(1500), maxOutputTokens: 256, toolsEnabled: false });
+  try {
+    await assert.rejects(request(), /ollama_stream_incomplete/);
+    mode = 'missing_metrics'; await assert.rejects(request(), /ollama_stream_metrics_missing/);
+    mode = 'malformed'; await assert.rejects(request(), /ollama_stream_event_invalid|Unexpected token/);
+    mode = 'too_many_tokens'; await assert.rejects(request(), /ollama_output_token_limit_exceeded/);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('Ollama stream cancellation and inactivity timeout cancel the response reader with explicit reasons', async () => {
+  const { OllamaProvider } = await import('../src/ai/ollama-provider.js');
+  const originalFetch = globalThis.fetch;
+  let streamCancelled = false;
+  globalThis.fetch = async input => {
+    const url = String(input);
+    if (url.endsWith('/api/version')) return new Response(JSON.stringify({ version: '0.40.19' }));
+    if (url.endsWith('/api/tags')) return new Response(JSON.stringify({ models: [{ name: 'test-model', digest: 'b'.repeat(64) }] }));
+    return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('{"model":"test-model","message":{"content":""},"done":false}\n')); }, cancel() { streamCancelled = true; } }));
+  };
+  try {
+    const controller = new AbortController();
+    const cancelled = new OllamaProvider({ model: 'test-model', requestTimeoutMs: 3000, inactivityTimeoutMs: 2000, headersTimeoutMs: 1000 })
+      .generate({ contents: [], signal: controller.signal, maxOutputTokens: 128, toolsEnabled: false });
+    setTimeout(() => controller.abort(new Error('test cancel')), 30);
+    await assert.rejects(cancelled, /ollama_cancelled/);
+    assert.equal(streamCancelled, true);
+
+    streamCancelled = false;
+    const timedProvider = new OllamaProvider({ model: 'test-model', requestTimeoutMs: 2500, inactivityTimeoutMs: 1000, headersTimeoutMs: 1000 });
+    await assert.rejects(timedProvider.generate({ contents: [], signal: AbortSignal.timeout(4000), maxOutputTokens: 128, toolsEnabled: false }), /ollama_inactivity_timeout/);
+    assert.equal(streamCancelled, true);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('Ollama distinguishes pre-header and total-generation timeouts and enforces streamed output bounds', async () => {
+  const { OllamaProvider } = await import('../src/ai/ollama-provider.js');
+  const originalFetch = globalThis.fetch;
+  let mode: 'headers' | 'total' | 'output' = 'headers';
+  let interval: NodeJS.Timeout | undefined;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/api/version')) return new Response(JSON.stringify({ version: '0.40.19' }));
+    if (url.endsWith('/api/tags')) return new Response(JSON.stringify({ models: [{ name: 'test-model', digest: 'b'.repeat(64) }] }));
+    if (mode === 'headers') return await new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true }));
+    if (mode === 'total') return new Response(new ReadableStream({ start(controller) {
+      interval = setInterval(() => controller.enqueue(new TextEncoder().encode('{"model":"test-model","message":{"content":""},"done":false}\n')), 50);
+    }, cancel() { if (interval) clearInterval(interval); } }));
+    const pieces = Array.from({ length: 60 }, () => ({ model: 'test-model', message: { content: 'x'.repeat(10_000) }, done: false }));
+    return ollamaStream([...pieces, finalEvent()]);
+  };
+  const request = (provider: InstanceType<typeof import('../src/ai/ollama-provider.js').OllamaProvider>) => provider.generate({ contents: [], signal: AbortSignal.timeout(5000), maxOutputTokens: 256, toolsEnabled: false });
+  try {
+    mode = 'headers';
+    await assert.rejects(request(new OllamaProvider({ model: 'test-model', requestTimeoutMs: 2500, headersTimeoutMs: 1000, inactivityTimeoutMs: 1500 })), /ollama_headers_timeout/);
+    mode = 'total';
+    await assert.rejects(request(new OllamaProvider({ model: 'test-model', requestTimeoutMs: 1500, headersTimeoutMs: 1000, inactivityTimeoutMs: 1200 })), /ollama_total_timeout/);
+    mode = 'output';
+    await assert.rejects(request(new OllamaProvider({ model: 'test-model', requestTimeoutMs: 3000, headersTimeoutMs: 1000, inactivityTimeoutMs: 2000, numCtx: 8192 })), /ollama_output_limit_exceeded/);
+  } finally { if (interval) clearInterval(interval); globalThis.fetch = originalFetch; }
 });

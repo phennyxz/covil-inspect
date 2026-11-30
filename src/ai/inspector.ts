@@ -39,6 +39,7 @@ function isTransientFailure(error: unknown): boolean {
 
 function failureCode(error: unknown, signal: AbortSignal): string {
   if (error instanceof Error && error.message === 'provider_context_exceeded') return 'provider_context_exceeded';
+  if (error instanceof Error && /^ollama_(headers|inactivity|total)_timeout$/.test(error.message)) return 'provider_timeout';
   if (signal.aborted) return 'timeout_or_cancelled';
   const status = statusCode(error);
   if (status === 401 || status === 403) return 'authentication_failed';

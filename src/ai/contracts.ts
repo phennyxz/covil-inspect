@@ -82,6 +82,7 @@ export interface AiProviderRequest {
   signal: AbortSignal;
   maxOutputTokens: number;
   toolsEnabled: boolean;
+  onProgress?: (progress: { elapsedMs: number; inputTokens?: number; outputTokens?: number }) => void;
 }
 
 export interface AiProviderResponse {

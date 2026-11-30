@@ -33,7 +33,7 @@ Relatório comparativo em uma execução, para modelos já presentes localmente:
 COVIL_OLLAMA_EXPERIMENTAL=1 COVIL_OLLAMA_MODELS='qwen2.5-coder:1.5b,deepseek-coder:1.3b,qwen3.5:0.8b,qwen3.5:2b,qwen3.5:4b' npm run cognitive:compare > cognitive-comparison.json
 ```
 
-Para um caso isolado, defina `COVIL_COGNITIVE_CASE=COG-001` com `npm run cognitive`. O código de saída é 0 sem divergências na triagem, 1 quando a triagem encontra divergências e 2 quando há falha operacional. Código 0 não significa aceite cognitivo. Os relatórios incluem modelo/tag, versão Ollama, digest, configuração, respostas estruturadas, critério divergente, duração, tokens e métricas do processo cliente. CPU/RAM do servidor Ollama ficam explicitamente não medidos.
+Para um caso isolado, defina `COVIL_COGNITIVE_CASE=COG-001` com `npm run cognitive`. O código de saída é 0 sem divergências na triagem, 1 quando a triagem encontra divergências e 2 quando há falha operacional. Código 0 não significa aceite cognitivo. Os relatórios incluem modelo/tag, versão Ollama, digest, configuração, respostas estruturadas, critério divergente, duração, tokens e métricas do processo cliente. Falhas trazem tipo, código, mensagem limitada e causa nativa sanitizada no JSON; progresso de inferência (tempo e tokens disponíveis) vai para stderr, mantendo stdout como JSON. CPU/RAM do servidor Ollama ficam explicitamente não medidos.
 
 ## Execução Vertex
 
@@ -42,3 +42,19 @@ O runner aceita `COVIL_COGNITIVE_PROVIDER=vertex-ai`, `COVIL_COGNITIVE_ALLOW_PAI
 ## Referência experimental existente
 
 No ASUS S400C (Core i3-2365M, 2 núcleos/4 threads, AVX sem AVX2/FMA, 9,2 GiB), com Ollama 0.40.19 em CPU, Qwen 2.5 Coder 1.5B, DeepSeek Coder 1.3B e candidatos Qwen 3.5 0.8B/2B/4B foram executáveis, porém falharam na análise contextual do fluxo `localStorage → HTTP POST`. São candidatos experimentais sem aprovação cognitiva.
+
+## Regressão de timeout e streaming no ASUS S400C
+
+O operador reportou estes fatos para `qwen2.5-coder:1.5b`, Ollama `0.40.19`, CPU, dois threads e saída máxima 1024: com contexto 4096 ocorreu falha operacional em 1,39 ms; com contexto 8192 a execução terminou em `TypeError` após 300,75 s. Os logs do daemon registraram pelo menos 691 tokens gerados, velocidade média final de 3,15 tokens/s e HTTP 500 aos cinco minutos, embora o timeout do adaptador estivesse em 600 s.
+
+**Hipótese, não fato confirmado sobre a causa do TypeError:** `stream:false` só disponibiliza a resposta quando a geração termina. O Ollama documenta NDJSON para streaming e a issue [#5081](https://github.com/ollama/ollama/issues/5081) descreve o limite de cinco minutos em geração não streaming. O alinhamento do HTTP 500 do servidor com cinco minutos sustenta fortemente um timeout do caminho não streaming no servidor. Undici também documenta `headersTimeout` de 300 s para o cliente HTTP de baixo nível ([documentação](https://github.com/nodejs/undici/blob/main/docs/docs/api/Client.md)), mas isso não prova que o `fetch` global Node 22 encerrou essa requisição: o log do Ollama comprova que o servidor retornou HTTP 500. Streaming muda o momento em que os headers são recebidos e permite progresso; somente a repetição real após esta alteração pode demonstrar se elimina a falha no conjunto Ollama/Node observado.
+
+O adaptador agora envia `stream:true`, acumula eventos NDJSON até evento terminal `done:true`, valida modelo, métricas e limites e rejeita fluxo interrompido, métricas ausentes, JSON malformado ou resposta acima do orçamento. Chamadas de ferramentas também são acumuladas entre eventos e continuam sujeitas à validação comum da HOM-004. Timeout de headers padrão 30 s, inatividade padrão 120 s e total padrão 600 s são independentes; o sinal de deadline compartilhado da inspeção continua sendo respeitado. O runner escreve progresso em stderr e deixa stdout reservado para o relatório.
+
+Para repetir apenas COG-001 com o mesmo perfil 8K, sem substituir os relatórios já existentes:
+
+```bash
+npm run build >/dev/null && COVIL_OLLAMA_EXPERIMENTAL=1 COVIL_OLLAMA_MODEL='qwen2.5-coder:1.5b' COVIL_COGNITIVE_CASE=COG-001 COVIL_OLLAMA_NUM_CTX=8192 COVIL_OLLAMA_NUM_PREDICT=1024 COVIL_OLLAMA_NUM_THREAD=2 COVIL_OLLAMA_TIMEOUT_MS=600000 COVIL_OLLAMA_HEADERS_TIMEOUT_MS=30000 COVIL_OLLAMA_INACTIVITY_TIMEOUT_MS=120000 node scripts/run-cognitive-battery.mjs > /tmp/covil-cog001-8k-streaming-report.json
+```
+
+O relatório JSON ficará em `/tmp/covil-cog001-8k-streaming-report.json`; mensagens de progresso permanecem visíveis no terminal via stderr. Não há download de modelo. A execução continua experimental e os critérios cognitivos permanecem inalterados.

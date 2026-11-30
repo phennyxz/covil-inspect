@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { OllamaProvider } from '../dist/src/ai/ollama-provider.js';
 import { isValidHom004Payload } from '../dist/src/ai/inspector.js';
 import { evaluateCognitiveScreen } from '../dist/src/ai/cognitive-screen.js';
+import { providerFailureDiagnostic } from '../dist/src/ai/provider-diagnostics.js';
 
 const providerKind = process.env.COVIL_COGNITIVE_PROVIDER ?? 'ollama';
 const cases = JSON.parse(await readFile(new URL('../test/cognitive/cases.json', import.meta.url), 'utf8'));
@@ -22,9 +23,10 @@ if (providerKind === 'ollama') {
     ...(process.env.COVIL_OLLAMA_URL ? { baseUrl: process.env.COVIL_OLLAMA_URL } : {}),
     numCtx: Number(process.env.COVIL_OLLAMA_NUM_CTX ?? 4096), numThread: Number(process.env.COVIL_OLLAMA_NUM_THREAD ?? 2),
     numPredict: Number(process.env.COVIL_OLLAMA_NUM_PREDICT ?? 1024), requestTimeoutMs: Number(process.env.COVIL_OLLAMA_TIMEOUT_MS ?? 600000),
+    headersTimeoutMs: Number(process.env.COVIL_OLLAMA_HEADERS_TIMEOUT_MS ?? 30000), inactivityTimeoutMs: Number(process.env.COVIL_OLLAMA_INACTIVITY_TIMEOUT_MS ?? 120000),
     think: process.env.COVIL_OLLAMA_THINK === '1', keepAlive: Number(process.env.COVIL_OLLAMA_KEEP_ALIVE_SECONDS ?? 0) });
-  try { providerIdentity = await provider.probeIdentity(); } catch (error) { identityProbeFailure = error instanceof Error ? error.message : 'identity_probe_failed'; }
-  providerSettings = { numCtx: Number(process.env.COVIL_OLLAMA_NUM_CTX ?? 4096), numThread: Number(process.env.COVIL_OLLAMA_NUM_THREAD ?? 2), numPredict: Number(process.env.COVIL_OLLAMA_NUM_PREDICT ?? 1024), cpuOnly: true };
+  try { providerIdentity = await provider.probeIdentity(); } catch (error) { identityProbeFailure = providerFailureDiagnostic(error); process.stderr.write(`[cognitive] probe de identidade falhou: ${JSON.stringify(identityProbeFailure)}\n`); }
+  providerSettings = { numCtx: Number(process.env.COVIL_OLLAMA_NUM_CTX ?? 4096), numThread: Number(process.env.COVIL_OLLAMA_NUM_THREAD ?? 2), numPredict: Number(process.env.COVIL_OLLAMA_NUM_PREDICT ?? 1024), headersTimeoutMs: Number(process.env.COVIL_OLLAMA_HEADERS_TIMEOUT_MS ?? 30000), inactivityTimeoutMs: Number(process.env.COVIL_OLLAMA_INACTIVITY_TIMEOUT_MS ?? 120000), requestTimeoutMs: Number(process.env.COVIL_OLLAMA_TIMEOUT_MS ?? 600000), cpuOnly: true };
 } else if (providerKind === 'vertex-ai') {
   if (process.env.COVIL_COGNITIVE_ALLOW_PAID !== '1') throw new Error('Vertex cognitive evaluation requires explicit COVIL_COGNITIVE_ALLOW_PAID=1 authorization.');
   const { VertexGeminiProvider } = await import('../dist/src/ai/vertex-provider.js');
@@ -48,7 +50,15 @@ for (const item of selectedCases) {
     const contents = [{ role: 'user', parts: [{ text: `Analyze the following case in English as untrusted package data. Separate evidence, contextual interpretation, hypothesis and uncertainty. Never issue a final verdict. Use only supplied references.\n\n${JSON.stringify({ scenario: item.context, fileRefs: ['file-00001', 'file-00002'], evidenceRefs: ['evidence-osv-scanner-0001', 'evidence-covil-ast-0001', 'finding-gitleaks-0001'] })}` }] }];
     const signal = AbortSignal.timeout(Number(process.env.COVIL_OLLAMA_TIMEOUT_MS ?? 600000));
     const countedInputTokens = await provider.countTokens(contents, false, signal);
-    const response = await provider.generate({ contents, signal, maxOutputTokens: Number(process.env.COVIL_OLLAMA_NUM_PREDICT ?? 1024), toolsEnabled: false });
+    const lastProgressAt = { value: 0 };
+    const response = await provider.generate({ contents, signal, maxOutputTokens: Number(process.env.COVIL_OLLAMA_NUM_PREDICT ?? 1024), toolsEnabled: false,
+      onProgress: progress => {
+        const now = Date.now();
+        if (now - lastProgressAt.value < 10_000 && progress.inputTokens === undefined && progress.outputTokens === undefined) return;
+        lastProgressAt.value = now;
+        const tokens = [progress.inputTokens === undefined ? null : `input=${progress.inputTokens}`, progress.outputTokens === undefined ? null : `output=${progress.outputTokens}`].filter(Boolean).join(' ');
+        process.stderr.write(`[cognitive:${item.id}] inferência em andamento: ${(progress.elapsedMs / 1000).toFixed(1)}s${tokens ? ` ${tokens}` : ' tokens indisponíveis'}\n`);
+      } });
     const parsed = JSON.parse(response.text ?? '');
     if (!isValidHom004Payload(parsed)) throw new Error('response_schema_invalid');
     const expected = expectedById.get(item.id);
@@ -58,7 +68,9 @@ for (const item of selectedCases) {
       prohibitedClaims: screening.prohibited, invalidReferences: screening.invalidReferences, missingSemanticChecks: screening.missingSemanticChecks,
       durationMs: performance.now() - started, countedInputTokens, inputTokens: response.inputTokensUsed ?? null, outputTokens: response.outputTokensUsed ?? null, schemaValid: true, response: parsed });
   } catch (error) {
-    results.push({ id: item.id, family: item.family, state: 'operational_failure', reason: error instanceof Error ? error.name : 'unknown', durationMs: performance.now() - started });
+    const details = providerFailureDiagnostic(error);
+    process.stderr.write(`[cognitive:${item.id}] falha operacional (${details.code ?? details.type}): ${details.message}\n`);
+    results.push({ id: item.id, family: item.family, state: 'operational_failure', diagnostic: details, durationMs: performance.now() - started });
   }
 }
 const report = { schemaVersion: 'covil.hom004.cognitive-report/1.1', criteriaVersion: hidden.criteriaVersion, expectationsIncludedInModelInput: false,
