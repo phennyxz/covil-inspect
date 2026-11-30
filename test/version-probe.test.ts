@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { probeVersion, versionProbeArgv } from '../src/deterministic/version-probe.js';
 import { processResourceLimits } from '../src/deterministic/resource-limits.js';
 import { usrMergeRuntimeMountArgs } from '../src/deterministic/runtime-mounts.js';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 
 test('cancelled probes never start and unregistered tools are rejected', async () => {
   const controller = new AbortController(); controller.abort();
@@ -45,5 +47,12 @@ test('Gitleaks resource cap covers probe and scan without relaxing CPU or proces
     assert.equal(resource.limits.cpuSeconds, phase === 'probe' ? 10 : 120);
     assert.equal(resource.limits.nproc, 2048);
   }
+});
+
+test('Semgrep runtime diagnostic requires explicit opt-in and does not dump environment', async () => {
+  const script = await readFile(resolve('scripts/diagnose-semgrep-runtime.mjs'), 'utf8');
+  assert.match(script, /process\.argv\[2\] !== '--diagnostic'/);
+  assert.match(script, /COVIL_INSPECT_SEMGREP_PROBE_DIAGNOSTIC = '1'/);
+  assert.doesNotMatch(script, /Object\.entries\(process\.env\)|process\.env\s*\)/);
 });
 

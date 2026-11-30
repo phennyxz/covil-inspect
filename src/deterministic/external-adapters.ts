@@ -89,6 +89,10 @@ export function parseGitleaksOutput(bytes: Buffer, paths?: ReadonlySet<string>):
   return { findings, valid: true };
 }
 
+export function gitleaksExitStatusConsistent(code: number | null, findings: number): boolean {
+  return (code === 0 || code === 1) && Number.isSafeInteger(findings) && findings >= 0 && ((code === 1) === (findings > 0));
+}
+
 /** Copies JSON while replacing sensitive fields without decoding their values into JS strings. */
 export function sanitizeGitleaksJson(bytes: Buffer): Buffer | undefined {
   const parts: Buffer[] = [];
@@ -318,6 +322,7 @@ async function runAdapter(id: AdapterId, config: ExternalToolConfig, inputDirect
     }
     if (id === 'gitleaks') { output.stdout.fill(0); output.stderr.fill(0); }
     if (!parsed.valid) return result('failed', ['invalid_tool_output'], parsed.findings, evidence);
+    if (id === 'gitleaks' && !gitleaksExitStatusConsistent(output.code, parsed.findings.length)) return result('failed', ['inconsistent_tool_exit_status'], [], evidence);
     const safeFindings = id === 'gitleaks' ? parsed.findings.map(f => ({ ...f, value: 'secret detected' })) : parsed.findings;
     const normalizedEvidence = id === 'gitleaks' ? [store.put(Buffer.from(JSON.stringify(safeFindings)), 'application/json')] : evidence;
     const changed = (databaseDirectory || rulesDirectory) ? await hashConfigured(databaseDirectory ?? rulesDirectory!, signal, budget) !== rulesSha256 : false;

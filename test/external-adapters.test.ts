@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseGitleaksOutput, parseOsvOutput, parseRetireOutput, parseSemgrepOutput, sanitizeGitleaksJson } from '../src/deterministic/external-adapters.js';
+import { gitleaksExitStatusConsistent, parseGitleaksOutput, parseOsvOutput, parseRetireOutput, parseSemgrepOutput, sanitizeGitleaksJson } from '../src/deterministic/external-adapters.js';
 import { InspectionBudget } from '../src/deterministic/budget.js';
-import { osvScanArgv, runScan } from '../src/deterministic/executor.js';
+import { gitleaksScanArgv, osvScanArgv, runScan } from '../src/deterministic/executor.js';
 import { isNamespaceSetupFailure } from '../src/deterministic/sandbox-failure.js';
-import { classifyProcessFailure } from '../src/deterministic/failure-diagnostic.js';
+import { classifyProcessFailure, sanitizeSemgrepProbeDiagnostic } from '../src/deterministic/failure-diagnostic.js';
 import { MAX_TRUSTED_RULES_BYTES } from '../src/deterministic/yara.js';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -33,6 +33,24 @@ test('Gitleaks normalization never retains the secret or match fields', () => {
   assert.equal(parseGitleaksOutput(Buffer.from('{"Secret":'), paths).valid, false);
   assert.equal(parseGitleaksOutput(json([{ RuleID: 'x', File: '/input/../../etc/passwd', Secret: 'not persisted' }]), paths).valid, false);
   assert.equal(parseGitleaksOutput(json({ error: 'invalid' }), paths).valid, false);
+});
+
+test('Gitleaks 8.30 report contract uses stdout dash, valid empty arrays, and finding exit code 1', () => {
+  const argv = gitleaksScanArgv();
+  assert.ok(argv.includes('--report-format=json') && argv.includes('--report-path=-'));
+  assert.equal(argv.includes('--report-path=/dev/stdout'), false);
+  const empty = parseGitleaksOutput(Buffer.from('[]\n'), paths);
+  assert.equal(empty.valid, true);
+  assert.deepEqual(empty.findings, []);
+  const findingOutput = json([{ RuleID: 'github-pat', File: '/input/assets/cow (1).js', StartLine: 1, Secret: 'synthetic-only-secret', Match: 'ghp_synthetic-only-secret' }]);
+  const positive = parseGitleaksOutput(findingOutput, paths);
+  assert.equal(positive.valid, true);
+  assert.equal(positive.findings.length, 1);
+  assert.equal(JSON.stringify(positive.findings).includes('synthetic-only-secret'), false);
+  assert.equal(gitleaksExitStatusConsistent(0, 0), true);
+  assert.equal(gitleaksExitStatusConsistent(1, 1), true);
+  assert.equal(gitleaksExitStatusConsistent(1, 0), false);
+  assert.equal(gitleaksExitStatusConsistent(0, 1), false);
 });
 
 test('Retire.js parser accepts local JSON findings and rejects unknown paths', () => {
@@ -87,6 +105,12 @@ test('operational diagnostics classify probe and scan startup causes without ret
     assert.equal(JSON.stringify({ code }).includes(message), false);
   }
   assert.equal(classifyProcessFailure(Buffer.from('error while loading shared libraries'), 'probe'), 'runtime_incompatible');
+  assert.equal(classifyProcessFailure(Buffer.from('exit status 2'), 'probe'), 'probe_failed');
+  assert.equal(classifyProcessFailure(Buffer.from('exec /bin/sh: no such file or directory'), 'probe'), 'runtime_missing');
+  const safeMessage = sanitizeSemgrepProbeDiagnostic(Buffer.from("FileNotFoundError: '/home/private-user/.config/semgrep/settings.yml' token=sentinel-secret"));
+  assert.match(safeMessage, /FileNotFoundError/);
+  assert.equal(safeMessage.includes('private-user'), false);
+  assert.equal(safeMessage.includes('sentinel-secret'), false);
 });
 
 test('trusted YARA limit matches the preparer limit and is distinct from VLG limits', async () => {

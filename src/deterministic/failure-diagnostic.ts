@@ -1,5 +1,5 @@
 /** Maps native process text to fixed, non-sensitive operational categories. */
-export type FailureDiagnosticCode = 'namespace_unavailable' | 'mount_source_missing' | 'mount_permission_denied' | 'runtime_missing' | 'runtime_incompatible' | 'dependency_missing' | 'arguments_rejected' | 'resource_exhausted' | 'database_unavailable' | 'git_context_unavailable' | 'manifest_not_found' | 'rules_invalid' | 'scanner_failed' | 'process_launch_failed';
+export type FailureDiagnosticCode = 'namespace_unavailable' | 'mount_source_missing' | 'mount_permission_denied' | 'runtime_missing' | 'runtime_incompatible' | 'dependency_missing' | 'arguments_rejected' | 'resource_exhausted' | 'database_unavailable' | 'git_context_unavailable' | 'manifest_not_found' | 'rules_invalid' | 'scanner_failed' | 'probe_failed' | 'process_launch_failed';
 
 export function classifyProcessFailure(bytes: Uint8Array, context: 'probe' | 'scan'): FailureDiagnosticCode {
   const text = Buffer.from(bytes).toString('utf8').slice(0, 16_384).toLowerCase();
@@ -14,6 +14,20 @@ export function classifyProcessFailure(bytes: Uint8Array, context: 'probe' | 'sc
   if (/not a git repository|git executable.*(not found|missing)|failed to .*git/.test(text)) return 'git_context_unavailable';
   if (/no package sources found|no lockfiles? found|no manifest/.test(text)) return 'manifest_not_found';
   if (/invalid rule|failed to load rule|error parsing.*rule/.test(text)) return 'rules_invalid';
-  if (context === 'probe' && /command not found|no such file or directory/.test(text)) return 'runtime_missing';
-  return context === 'probe' ? 'runtime_missing' : 'scanner_failed';
+  if (context === 'probe' && /(?:\/usr\/bin\/semgrep|\/bin\/sh|exec(?:utable)?).*?(?:not found|no such file or directory)/.test(text)) return 'runtime_missing';
+  return context === 'probe' ? 'probe_failed' : 'scanner_failed';
+}
+
+/** One-line diagnostic for the trusted Semgrep version probe only; never captures env or VLG input. */
+export function sanitizeSemgrepProbeDiagnostic(bytes: Uint8Array): string {
+  const text = Buffer.from(bytes).toString('utf8').replace(/\u001b\[[0-9;]*m/g, '');
+  const line = text.split(/\r?\n/).map(part => part.trim()).filter(Boolean).at(-1);
+  if (!line) return 'no_native_diagnostic';
+  return line
+    .replace(/(?:gh[pousr]_[A-Za-z0-9]{16,}|AKIA[A-Z0-9]{16})/g, '<redacted>')
+    .replace(/\b(token|secret|password|authorization)\s*[:=]\s*[^\s,;]+/ig, '$1=<redacted>')
+    .replace(/\/home\/[^/\s:'"]+/g, '/home/<user>')
+    .replace(/\/tmp\/[^/\s:'"]+/g, '/tmp/<temporary>')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .slice(0, 320);
 }

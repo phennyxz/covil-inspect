@@ -20,6 +20,10 @@ export function osvScanArgv(): string[] {
   return ['scan', 'source', '--data-source=native', '--offline', '--offline-vulnerabilities', '--all-packages', '--allow-no-lockfiles', '--format=json', '/input'];
 }
 
+export function gitleaksScanArgv(): string[] {
+  return ['dir', '--redact=100', '--report-format=json', '--report-path=-', '--no-banner', '--no-color', '/input'];
+}
+
 /** Fixed executable, flags and mounts; never interprets package content as arguments or shell. */
 export async function runScan(request: ScanRequest, signal?: AbortSignal, budget?: InspectionBudget): Promise<ScanOutput> {
   if (process.platform !== 'linux') return { code: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), failure: 'unsupported_platform' };
@@ -46,7 +50,7 @@ export async function runScan(request: ScanRequest, signal?: AbortSignal, budget
   if (request.kind === 'clamav') args.push('/usr/bin/clamscan', '--database=/db', '--cvdcertsdir=/etc/clamav/certs', '--recursive', '--no-summary', '/input');
   else if (request.kind === 'yara') args.push('/usr/bin/yara', '--recursive', '--no-follow-symlinks', '--disable-console-logs', '/rules/rules.yar', '/input');
   else if (request.kind === 'osv-scanner') args.push('/usr/bin/osv-scanner', ...osvScanArgv());
-  else if (request.kind === 'gitleaks') args.push('/usr/bin/gitleaks', 'dir', '--redact=100', '--report-format=json', '--report-path=/dev/stdout', '--no-banner', '--no-color', '/input');
+  else if (request.kind === 'gitleaks') args.push('/usr/bin/gitleaks', ...gitleaksScanArgv());
   else if (request.kind === 'retirejs') args.push(nodeRuntime().executable, RETIRE_CLI_PATH, '--path', '/input', '--jsrepo', '/db/jsrepository.json', '--outputformat', 'json', '--exitwith', '0', '--nocache');
   else args.push('/usr/bin/semgrep', 'scan', '--config=/rules/semgrep.yml', '--metrics=off', '--json', '--no-git-ignore', '--disable-version-check', '/input');
   return new Promise(resolve => {

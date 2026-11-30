@@ -3,7 +3,7 @@ import type { InspectionBudget } from './budget.js';
 import { nodeRuntime, retireRuntimeMountArgs, RETIRE_CLI_PATH } from './node-runtime.js';
 import { isNamespaceSetupFailure } from './sandbox-failure.js';
 import { processResourceLimits } from './resource-limits.js';
-import { classifyProcessFailure } from './failure-diagnostic.js';
+import { classifyProcessFailure, sanitizeSemgrepProbeDiagnostic } from './failure-diagnostic.js';
 import type { FailureDiagnosticCode } from './failure-diagnostic.js';
 import type { InspectorId } from './contracts.js';
 import type { ProcessResourceLimits } from './resource-limits.js';
@@ -16,7 +16,9 @@ const executables: Readonly<Record<ExternalInspector, string>> = Object.freeze({
 });
 
 export type ProbeFailureReason = 'unavailable' | 'timeout' | 'cancelled' | 'output_limit' | 'execution_failed' | 'sandbox_unavailable' | 'invalid_resource_config' | FailureDiagnosticCode;
-export type ProbeResult = { status: 'completed'; output: Buffer } | { status: 'failed'; reason: ProbeFailureReason; exitCode?: number };
+export type ProbeResult = { status: 'completed'; output: Buffer } | { status: 'failed'; reason: ProbeFailureReason; exitCode?: number; diagnosticMessage?: string };
+
+const SEMGREP_DIAGNOSTIC_ENV = 'COVIL_INSPECT_SEMGREP_PROBE_DIAGNOSTIC';
 
 /** Fixed, inspectable sandbox argv; VLG paths never participate in version probes. */
 export function versionProbeArgv(id: ExternalInspector, limits: ProcessResourceLimits, cwd = process.cwd()): string[] {
@@ -66,9 +68,10 @@ export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, 
     child.once('error', () => finish({ status: 'failed', reason: reason ?? 'unavailable' }));
     child.once('close', code => {
       const output = Buffer.concat(chunks);
-      finish(reason ? { status: 'failed', reason, ...(code === null ? {} : { exitCode: code }) }
+      const diagnosticMessage = id === 'semgrep' && process.env[SEMGREP_DIAGNOSTIC_ENV] === '1' ? sanitizeSemgrepProbeDiagnostic(output) : undefined;
+      finish(reason ? { status: 'failed', reason, ...(code === null ? {} : { exitCode: code }), ...(diagnosticMessage ? { diagnosticMessage } : {}) }
         : code === 0 ? { status: 'completed', output }
-          : { status: 'failed', reason: isNamespaceSetupFailure(output) ? 'sandbox_unavailable' : classifyProcessFailure(output, 'probe'), ...(code === null ? {} : { exitCode: code }) });
+          : { status: 'failed', reason: isNamespaceSetupFailure(output) ? 'sandbox_unavailable' : classifyProcessFailure(output, 'probe'), ...(code === null ? {} : { exitCode: code }), ...(diagnosticMessage ? { diagnosticMessage } : {}) });
     });
     if (activeSignal?.aborted) abort();
   });
