@@ -1,0 +1,319 @@
+{
+  "schemaVersion": "covil-inspect-control-vlgs-v1",
+  "generatedBy": "scripts/control-vlgs.mjs",
+  "packageProfile": {
+    "sdp": "0.1",
+    "vlg": "org.covil.runtime@0.1",
+    "signing": "native SDP Ed25519 over exact integrity.json bytes"
+  },
+  "fixedContracts": {
+    "gameSpecCommit": "b13dc0741a31580273fbf719c8628bfa2a0ced99",
+    "sdpCoreCommit": "b1a7afad141ad4447447c4317de9f5d60a6d9029"
+  },
+  "testIdentity": {
+    "subjectId": "subject:covil-inspect-control-test",
+    "keyId": "ed25519-sha256:21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9",
+    "privateSeed": "RFC 8032 test vector embedded only in the fixture generator; never use outside tests."
+  },
+  "safety": [
+    "All code samples are inert source text and are never executed.",
+    "CTRL-006 is the standard EICAR test marker, not malware.",
+    "CTRL-009 contains a synthetic, non-valid test token.",
+    "CTRL-010 contains only an inert version comment, not vulnerable library code.",
+    "YARA test rule is synthetic and is not a production rule set.",
+    "CA status is controlled locally; no real CA lookup is made."
+  ],
+  "controls": [
+    {
+      "id": "CTRL-001",
+      "file": "vlgs/CTRL-001.vlg",
+      "title": "VLG benigno válido assinado",
+      "sha256": "b025e1e9456ec991dd7b08e88edb638f4cfaae338c2f74378cdce8dbe20c82ab",
+      "bytes": 1523,
+      "ingestion": {
+        "status": "ready",
+        "reason": "hom002_complete"
+      },
+      "expected": {
+        "mode": "no-findings",
+        "inspector": "all",
+        "category": "none",
+        "location": null,
+        "result": "ready-with-no-findings",
+        "inspectors": [
+          "clamav",
+          "yara",
+          "osv-scanner",
+          "gitleaks",
+          "retirejs",
+          "semgrep",
+          "covil-ast",
+          "text"
+        ]
+      }
+    },
+    {
+      "id": "CTRL-002",
+      "file": "vlgs/CTRL-002.vlg",
+      "title": "Conteúdo alterado após assinatura",
+      "sha256": "c8791108ed9686f3d40089786af259aedc5c204491b0168b7c5eb2426236553e",
+      "bytes": 1516,
+      "ingestion": {
+        "status": "rejected",
+        "reason": "invalid_sdp"
+      },
+      "expected": {
+        "mode": "ingestion-rejection",
+        "inspector": "sdp-integrity",
+        "category": "content-hash-mismatch",
+        "location": "index.html",
+        "result": "rejected"
+      }
+    },
+    {
+      "id": "CTRL-003",
+      "file": "vlgs/CTRL-003.vlg",
+      "title": "Assinatura Ed25519 inválida",
+      "sha256": "e5cbed45c0da8610693a12a7f5a92286c425a30690cf3c4b85d1c8bd3cfe3bb8",
+      "bytes": 1526,
+      "ingestion": {
+        "status": "rejected",
+        "reason": "signature_invalid"
+      },
+      "expected": {
+        "mode": "ingestion-rejection",
+        "inspector": "sdp-signature",
+        "category": "signature-invalid",
+        "location": "signature.json",
+        "result": "rejected"
+      }
+    },
+    {
+      "id": "CTRL-004",
+      "file": "vlgs/CTRL-004.vlg",
+      "title": "Chave revogada pela resposta controlada da CA",
+      "sha256": "44a72ed71ee63c504ade859b9b8b3466470edfe5dd95109afe1238d33eeab773",
+      "bytes": 1533,
+      "ingestion": {
+        "status": "rejected",
+        "reason": "key_revoked"
+      },
+      "expected": {
+        "mode": "ingestion-rejection",
+        "inspector": "covil-ca",
+        "category": "key-revoked",
+        "location": "signature.keyId",
+        "result": "rejected",
+        "ca": "revoked"
+      }
+    },
+    {
+      "id": "CTRL-005",
+      "file": "vlgs/CTRL-005.vlg",
+      "title": "Arquivo fora do inventário (OFPI)",
+      "sha256": "5906f9e30c64c6fda172c56d5c93cf63537c5608a51d7c4007ef8ab3892e01e9",
+      "bytes": 1950,
+      "ingestion": {
+        "status": "rejected",
+        "reason": "invalid_sdp"
+      },
+      "expected": {
+        "mode": "ingestion-rejection",
+        "inspector": "sdp-inventory",
+        "category": "uninventoried-file",
+        "location": "assets/uninventoried-control.txt",
+        "result": "rejected"
+      }
+    },
+    {
+      "id": "CTRL-006",
+      "file": "vlgs/CTRL-006.vlg",
+      "title": "Marcador EICAR de teste ClamAV",
+      "sha256": "e1e29ddabc1e7b57532cce95b27e63c338f3c1c49153ec790777aeb2e82ae26e",
+      "bytes": 1774,
+      "ingestion": {
+        "status": "ready",
+        "reason": "hom002_complete"
+      },
+      "expected": {
+        "mode": "finding",
+        "inspector": "clamav",
+        "category": "malware-signature",
+        "path": "assets/eicar.com.txt",
+        "result": "finding-required"
+      }
+    },
+    {
+      "id": "CTRL-007",
+      "file": "vlgs/CTRL-007.vlg",
+      "title": "Marcador benigno com regra YARA sintética de controle",
+      "sha256": "9a0aec4f74845833d8fcb9db0f74e275da8b2e75f6d98f95c56d06c27d6af796",
+      "bytes": 1774,
+      "ingestion": {
+        "status": "ready",
+        "reason": "hom002_complete"
+      },
+      "expected": {
+        "mode": "finding",
+        "inspector": "yara",
+        "category": "yara-rule-match",
+        "value": "COVIL_CONTROL_007_MARKER",
+        "path": "assets/yara-marker.txt",
+        "result": "finding-required",
+        "rules": "test-only"
+      }
+    },
+    {
+      "id": "CTRL-008",
+      "file": "vlgs/CTRL-008.vlg",
+      "title": "Dependência npm vulnerável conhecida (minimist 1.2.5)",
+      "sha256": "6772ac22ba7847af84dd5ec21e819d419f67b5d5783dfedede81c6cc99b7cdb5",
+      "bytes": 2126,
+      "ingestion": {
+        "status": "ready",
+        "reason": "hom002_complete"
+      },
+      "expected": {
+        "mode": "finding",
+        "inspector": "osv-scanner",
+        "category": "known-vulnerability",
+        "path": "package-lock.json",
+        "value": "advisory-id",
+        "result": "finding-required"
+      }
+    },
+    {
+      "id": "CTRL-009",
+      "file": "vlgs/CTRL-009.vlg",
+      "title": "Credencial GitHub inteiramente sintética para Gitleaks",
+      "sha256": "e82895ed3e7060224543f620238a0ca81d23658dfc501918195036475180346b",
+      "bytes": 1808,
+      "ingestion": {
+        "status": "ready",
+        "reason": "hom002_complete"
+      },
+      "expected": {
+        "mode": "finding",
+        "inspector": "gitleaks",
+        "category": "secret-indicator",
+        "path": "assets/synthetic-credential.txt",
+        "result": "finding-required",
+        "secretMustNotAppear": true
+      }
+    },
+    {
+      "id": "CTRL-010",
+      "file": "vlgs/CTRL-010.vlg",
+      "title": "Identificador de biblioteca JavaScript antiga para Retire.js",
+      "sha256": "70de23c59b4702946e1a1e92d7f891abfa2fdf96c5c32ccfca3cdf3f6b992b8d",
+      "bytes": 1837,
+      "ingestion": {
+        "status": "ready",
+        "reason": "hom002_complete"
+      },
+      "expected": {
+        "mode": "finding",
+        "inspector": "retirejs",
+        "category": "known-vulnerable-javascript-library",
+        "value": "jquery@1.8.3",
+        "path": "assets/jquery-1.8.3.min.js",
+        "result": "finding-required"
+      }
+    },
+    {
+      "id": "CTRL-011",
+      "file": "vlgs/CTRL-011.vlg",
+      "title": "Padrão eval inofensivo para Semgrep",
+      "sha256": "962bef8f904bfb1cc11ce084077556ac369ac68eae634b733568749209eaa4c9",
+      "bytes": 1759,
+      "ingestion": {
+        "status": "ready",
+        "reason": "hom002_complete"
+      },
+      "expected": {
+        "mode": "finding",
+        "inspector": "semgrep",
+        "category": "static-analysis-match",
+        "value": "rules.covil.javascript.dynamic-eval-indicator",
+        "path": "src/unsafe.js",
+        "result": "finding-required"
+      }
+    },
+    {
+      "id": "CTRL-012",
+      "file": "vlgs/CTRL-012.vlg",
+      "title": "Uso estático de sensors.camera não declarado",
+      "sha256": "67384aa3d26ccbbc9b5cadb7ac14d2b07afb621c0287bb7b51a9626c59d6c741",
+      "bytes": 1818,
+      "ingestion": {
+        "status": "ready",
+        "reason": "hom002_complete"
+      },
+      "expected": {
+        "mode": "finding",
+        "inspector": "covil-ast",
+        "category": "capability-reference",
+        "value": "sensors.camera",
+        "path": "src/capability.js",
+        "line": 2,
+        "declared": false,
+        "result": "finding-required"
+      }
+    },
+    {
+      "id": "CTRL-013",
+      "file": "vlgs/CTRL-013.vlg",
+      "title": "Indicador textual unitário",
+      "sha256": "cae8203207c9bbc0b5e9cb4f8df08fe7b9463f42d4793aba89eaa3195dd44302",
+      "bytes": 1753,
+      "ingestion": {
+        "status": "ready",
+        "reason": "hom002_complete"
+      },
+      "expected": {
+        "mode": "finding",
+        "inspector": "text",
+        "category": "text-indicator",
+        "value": "horror",
+        "path": "content/story.txt",
+        "line": 2,
+        "result": "finding-required"
+      }
+    },
+    {
+      "id": "CTRL-014",
+      "file": "vlgs/CTRL-014.vlg",
+      "title": "Múltiplos inspetores e indicadores textuais",
+      "sha256": "a08121b439607f9920f786ef195e546262b08ad80cab646fa8d267722ceb9676",
+      "bytes": 2061,
+      "ingestion": {
+        "status": "ready",
+        "reason": "hom002_complete"
+      },
+      "expected": {
+        "mode": "findings",
+        "inspector": "text",
+        "category": "text-indicator",
+        "values": [
+          "violence",
+          "drugs",
+          "horror"
+        ],
+        "path": "content/multiple-indicators.txt",
+        "result": "all-findings-required",
+        "additionalExpectations": [
+          {
+            "mode": "finding",
+            "inspector": "covil-ast",
+            "category": "capability-reference",
+            "value": "sensors.camera",
+            "path": "src/capability.js",
+            "line": 2,
+            "declared": false,
+            "result": "finding-required"
+          }
+        ]
+      }
+    }
+  ]
+}
