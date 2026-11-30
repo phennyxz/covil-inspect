@@ -80,6 +80,12 @@ check_command Gitleaks gitleaks
 case "$CHECK_VERSION" in *8.30.1*) printf '%s\n' 'Gitleaks: versão compatível com o adaptador';; *) printf '%s\n' 'Gitleaks: versão incompatível'; incomplete=1;; esac
 check_command Semgrep semgrep
 case "$CHECK_VERSION" in *1.187.0*) printf '%s\n' 'Semgrep CE: versão compatível com o adaptador';; *) printf '%s\n' 'Semgrep CE: versão incompatível'; incomplete=1;; esac
+if [ -f /etc/ssl/certs/ca-certificates.crt ] && [ -r /etc/ssl/certs/ca-certificates.crt ]; then
+  printf '%s\n' 'Semgrep: bundle público de CAs do sistema presente e legível (será montado somente para leitura)'
+else
+  printf '%s\n' 'Semgrep: CA bundle ausente/inacessível (/etc/ssl/certs/ca-certificates.crt); inicialização nativa indisponível'
+  incomplete=1
+fi
 if command -v node >/dev/null 2>&1 && [ -r node_modules/retire/lib/cli.js ]; then
   retire_version=$(timeout 10s node node_modules/retire/lib/cli.js --version 2>/dev/null || true)
   if [ "$retire_version" = 6.1.2 ]; then printf 'Retire.js: instalado no lockfile e executável (%s); operacional: não testado\n' "$retire_version"; else printf 'Retire.js: versão incompatível ou consulta falhou (%s)\n' "${retire_version:-indisponível}"; incomplete=1; fi

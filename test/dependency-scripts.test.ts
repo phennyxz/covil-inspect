@@ -60,10 +60,13 @@ test('diagnostic reports absent tools and incomplete status without installing',
     const result = spawnSync('/bin/bash', ['scripts/check-dependencies.sh'], { encoding: 'utf8', env: { PATH: dir } });
     assert.equal(result.status, 2);
     assert.match(result.stdout, /ClamAV: ausente/);
+    assert.match(result.stdout, /Semgrep: (?:CA bundle ausente\/inacessível|bundle público de CAs do sistema presente e legível)/);
     assert.match(result.stdout, /YARA: ausente/);
     assert.match(result.stdout, /operacional: não testado/);
     assert.match(result.stdout, /Bubblewrap: namespace de teste criado/);
     assert.doesNotMatch(result.stdout, /Gitleaks: proveniência das regras embutidas validada/);
+    const dependencyCheck = await readFile('scripts/check-dependencies.sh', 'utf8');
+    assert.match(dependencyCheck, /Semgrep: CA bundle ausente\/inacessível.*inicialização nativa indisponível/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

@@ -54,8 +54,10 @@ test('preliminary analysis accepts only ready input and detects quarantine tampe
     assert.equal(round.objectSha256, result.receipt.sha256);
     assert.ok(round.results.every(isInspectorResult));
     assert.deepEqual(round.results.map(item => item.inspector), ['clamav', 'yara', 'osv-scanner', 'gitleaks', 'retirejs', 'semgrep', 'covil-ast', 'text']);
-    const unavailableTools = round.results.slice(2, 6);
-    assert.ok(unavailableTools.every(item => item.status === 'failed' && item.coverage.basis === 'unknown'), JSON.stringify(unavailableTools.map(({ inspector, status, coverage, limitations, exitCode }) => ({ inspector, status, coverage, limitations, exitCode }))));
+    const toolsWithoutConfiguredLocalData = round.results.filter(item => ['osv-scanner', 'retirejs', 'semgrep'].includes(item.inspector));
+    assert.ok(toolsWithoutConfiguredLocalData.every(item => item.status === 'failed' && item.coverage.basis === 'unknown'), JSON.stringify(toolsWithoutConfiguredLocalData.map(({ inspector, status, coverage, limitations, exitCode }) => ({ inspector, status, coverage, limitations, exitCode }))));
+    const gitleaks = round.results.find(item => item.inspector === 'gitleaks');
+    assert.ok(gitleaks?.status === 'failed' || gitleaks?.status === 'partial', 'Gitleaks has embedded rules and may run without external data, but cannot claim complete coverage');
     const cancelled = new AbortController(); cancelled.abort();
     const incomplete = await analyzeReadyObject(result, dir, cancelled.signal);
     assert.equal(incomplete.status, 'partial');

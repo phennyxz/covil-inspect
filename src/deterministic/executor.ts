@@ -6,6 +6,7 @@ import { isNamespaceSetupFailure } from './sandbox-failure.js';
 import { processResourceLimits } from './resource-limits.js';
 import { classifyProcessFailure } from './failure-diagnostic.js';
 import { usrMergeRuntimeMountArgs } from './runtime-mounts.js';
+import { semgrepCaBundleAvailable, semgrepCaBundleMountArgs } from './semgrep-ca-bundle.js';
 
 export type ScanRequest =
   | { kind: 'clamav'; inputDirectory: string; databaseDirectory: string; certificateDirectory: string }
@@ -39,6 +40,10 @@ export async function runScan(request: ScanRequest, signal?: AbortSignal, budget
     '--ro-bind', '/usr', '/usr', ...usrMergeRuntimeMountArgs(), '--ro-bind', request.inputDirectory, '/input'];
   if (request.kind === 'clamav') args.push('--ro-bind', request.databaseDirectory, '/db', '--dir', '/etc', '--dir', '/etc/clamav', '--ro-bind', request.certificateDirectory, '/etc/clamav/certs');
   if (request.kind === 'yara' || request.kind === 'semgrep') args.push('--ro-bind', request.rulesDirectory, '/rules');
+  if (request.kind === 'semgrep') {
+    if (!await semgrepCaBundleAvailable()) return { code: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), failure: 'ca_bundle_missing', diagnostic: 'ca_bundle_missing' };
+    args.push(...semgrepCaBundleMountArgs());
+  }
   if (request.kind === 'osv-scanner') args.push('--ro-bind', request.databaseDirectory, '/db');
   if (request.kind === 'retirejs') args.push('--dir', '/db', '--ro-bind', request.databaseDirectory, '/db/jsrepository.json');
   if (request.kind === 'retirejs') {
