@@ -44,6 +44,8 @@ function failureCode(error: unknown, signal: AbortSignal): string {
   const status = statusCode(error);
   if (status === 401 || status === 403) return 'authentication_failed';
   if (status === 429) return 'quota_exceeded';
+  if (status === 400) return 'provider_invalid_argument';
+  if (status === 404) return 'model_or_endpoint_unavailable';
   if (status === 408 || status === 504) return 'provider_timeout';
   if (status && status >= 500) return 'provider_unavailable';
   if (error instanceof Error && /credential|authentication|unauthorized/i.test(`${error.name} ${error.message}`)) return 'authentication_failed';

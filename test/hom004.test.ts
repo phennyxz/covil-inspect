@@ -259,6 +259,20 @@ test('provider timeout and outage are classified without losing local results; r
     assert.equal(unavailable.metrics.budget.retryAttempts, 0);
     assert.deepEqual(unavailable.deterministicResults, round.results);
 
+    const invalidArgument: GeminiProvider = { providerId: 'vertex-ai', async countTokens() { return 100; }, async generate() {
+      throw Object.assign(new Error('synthetic INVALID_ARGUMENT response'), { status: 400 });
+    } };
+    const invalid = await inspectWithGemini({ inspectionId: 'provider-invalid-argument', ingestion: fixture.ingestion, deterministicRound: round,
+      provider: invalidArgument, configuration: { ...config, maxRetries: 0 } });
+    assert.equal(invalid.failure, 'provider_invalid_argument');
+
+    const missingModel: GeminiProvider = { providerId: 'vertex-ai', async countTokens() { return 100; }, async generate() {
+      throw Object.assign(new Error('synthetic model not found'), { status: 404 });
+    } };
+    const unavailableModel = await inspectWithGemini({ inspectionId: 'model-unavailable', ingestion: fixture.ingestion, deterministicRound: round,
+      provider: missingModel, configuration: { ...config, maxRetries: 0 } });
+    assert.equal(unavailableModel.failure, 'model_or_endpoint_unavailable');
+
     let transientAttempts = 0;
     const recovers: GeminiProvider = { providerId: 'vertex-ai', async countTokens() { return 100; }, async generate() {
       if (transientAttempts++ === 0) throw Object.assign(new Error('temporary service error'), { status: 503 });
