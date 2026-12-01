@@ -56,14 +56,14 @@ test('Ollama endpoint is loopback-only and bounded; hardware profile never claim
 
 test('Gemini 3.8 Flash Vertex request keeps structured output and native tools without rejected generation fields', async () => {
   const { vertexStructuredGenerationConfig, COMPLEMENTARY_TOOL_DECLARATION } = await import('../src/ai/vertex-provider.js');
-  const { projectVertexFunctionSchema, projectVertexResponseSchema } = await import('../src/ai/vertex-schema.js');
+  const { projectVertexFunctionSchema, projectVertexResponseSchemaVariant } = await import('../src/ai/vertex-schema.js');
   const institutionalSchema = (await import('../src/schemas/ai-analysis.schema.json', { with: { type: 'json' } })).default;
   const config = vertexStructuredGenerationConfig({ signal: new AbortController().signal, maxOutputTokens: 1024, toolsEnabled: true });
   assert.equal(config.responseMimeType, 'application/json');
   assert.ok(config.responseJsonSchema);
   assert.ok(config.tools);
   assert.ok(config.toolConfig);
-  assert.deepEqual(config.responseJsonSchema, projectVertexResponseSchema(institutionalSchema));
+  assert.deepEqual(config.responseJsonSchema, projectVertexResponseSchemaVariant(institutionalSchema, { removeLargeArrayMaxima: true }));
   const toolSchema = COMPLEMENTARY_TOOL_DECLARATION.parametersJsonSchema as Record<string, unknown>;
   assert.deepEqual(toolSchema, projectVertexFunctionSchema(toolSchema));
   const toolProperties = toolSchema.properties as Record<string, { enum?: string[]; items?: Record<string, unknown> }>;
@@ -84,10 +84,10 @@ test('Gemini 3.8 Flash Vertex request keeps structured output and native tools w
 });
 
 test('Vertex schema projection only changes outbound schemas; the original institutional validator retains omitted constraints', async () => {
-  const { projectVertexResponseSchema } = await import('../src/ai/vertex-schema.js');
+  const { projectVertexResponseSchemaVariant } = await import('../src/ai/vertex-schema.js');
   const { isValidHom004Payload } = await import('../src/ai/inspector.js');
   const institutional = (await import('../src/schemas/ai-analysis.schema.json', { with: { type: 'json' } })).default;
-  const projected = projectVertexResponseSchema(institutional);
+  const projected = projectVertexResponseSchemaVariant(institutional, { removeLargeArrayMaxima: true });
   const projectedJson = JSON.stringify(projected);
   assert.equal(projectedJson.includes('additionalProperties'), false);
   assert.equal(projectedJson.includes('minLength'), false);
@@ -135,7 +135,7 @@ test('Vertex SDK serializes the projected provider schemas to the v1 request whi
     config: vertexStructuredGenerationConfig({ signal: new AbortController().signal, maxOutputTokens: 256, toolsEnabled: true }) });
   assert.match(requestUrl, /^https:\/\/aiplatform\.googleapis\.com\/v1\/projects\/synthetic-project\/locations\/global\/publishers\/google\/models\/gemini-3\.8-flash:generateContent$/);
   const generationConfig = requestBody?.generationConfig as Record<string, unknown>;
-  assert.deepEqual(generationConfig.responseJsonSchema, (await import('../src/ai/vertex-schema.js')).projectVertexResponseSchema(schema));
+  assert.deepEqual(generationConfig.responseJsonSchema, (await import('../src/ai/vertex-schema.js')).projectVertexResponseSchemaVariant(schema, { removeLargeArrayMaxima: true }));
   const tools = requestBody?.tools as Array<{ functionDeclarations: Array<{ parametersJsonSchema: Record<string, unknown> }> }>;
   assert.equal('additionalProperties' in tools[0]!.functionDeclarations[0]!.parametersJsonSchema, false);
   const originalProperties = schema.properties as Record<string, unknown>;
