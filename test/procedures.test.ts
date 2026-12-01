@@ -47,8 +47,10 @@ test('Ollama endpoint is loopback-only and bounded; hardware profile never claim
   assert.equal(LIMITED_HARDWARE_EXPERIMENTAL_PROFILE.homologated, false);
   assert.equal(LIMITED_HARDWARE_EXPERIMENTAL_PROFILE.numGpu, 0);
   assert.equal(validateOllamaConfiguration({ model: 'test-model' }).numGpu, 0);
+  assert.equal(validateOllamaConfiguration({ model: 'test-model', numGpu: -1 }).numGpu, -1);
   assert.equal(validateOllamaConfiguration({ model: 'test-model', numGpu: 16 }).numGpu, 16);
   assert.throws(() => validateOllamaConfiguration({ model: 'test-model', numGpu: 1.5 }), /out_of_range/);
+  assert.throws(() => validateOllamaConfiguration({ model: 'test-model', numGpu: -2 }), /out_of_range/);
   assert.throws(() => validateOllamaConfiguration({ model: 'test-model', numGpu: 1025 }), /out_of_range/);
 });
 

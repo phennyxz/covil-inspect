@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { execFileSync, spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +42,7 @@ test('critical COG-001 cannot receive even a screening match from keyword repeti
 
 test('synthetic runner preserves bounded schema-invalid output and detailed errors without claiming GPU execution', async () => {
   let postedGpuLayers: number | undefined;
+  let capturedChat = '';
   const server = createServer((request, response) => {
     if (request.url === '/api/version') { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify({ version: '0.40.19' })); return; }
     if (request.url === '/api/tags') { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify({ models: [{ name: 'test-model', digest: 'd'.repeat(64) }] })); return; }
@@ -50,6 +51,7 @@ test('synthetic runner preserves bounded schema-invalid output and detailed erro
     request.setEncoding('utf8');
     request.on('data', chunk => { body += chunk; });
     request.on('end', () => {
+      capturedChat = body;
       const payload = JSON.parse(body) as { stream?: boolean; options?: { num_gpu?: number } };
       assert.equal(payload.stream, true);
       postedGpuLayers = payload.options?.num_gpu;
@@ -63,9 +65,11 @@ test('synthetic runner preserves bounded schema-invalid output and detailed erro
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   try {
+    const checkpointPath = `/tmp/covil-cognitive-checkpoint-${process.pid}.json`;
     const child = spawn(process.execPath, ['scripts/run-cognitive-battery.mjs'], { cwd: root,
       env: { ...process.env, COVIL_OLLAMA_EXPERIMENTAL: '1', COVIL_OLLAMA_MODEL: 'test-model', COVIL_OLLAMA_URL: `http://127.0.0.1:${address.port}`,
-        COVIL_COGNITIVE_CASE: 'COG-001', COVIL_OLLAMA_NUM_CTX: '8192', COVIL_OLLAMA_NUM_THREAD: '2', COVIL_OLLAMA_NUM_GPU: '3',
+        COVIL_COGNITIVE_CASE: 'COG-001', COVIL_COGNITIVE_METHOD: 'procedural-staged', COVIL_COGNITIVE_REPORT_PATH: checkpointPath,
+        COVIL_OLLAMA_NUM_CTX: '32768', COVIL_OLLAMA_NUM_THREAD: '2', COVIL_OLLAMA_NUM_GPU: '3',
         COVIL_OLLAMA_NUM_PREDICT: '1024', COVIL_OLLAMA_HEADERS_TIMEOUT_MS: '2000', COVIL_OLLAMA_INACTIVITY_TIMEOUT_MS: '2000', COVIL_OLLAMA_TIMEOUT_MS: '10000' } });
     let stdout = '';
     let stderr = '';
@@ -77,7 +81,7 @@ test('synthetic runner preserves bounded schema-invalid output and detailed erro
       child.once('close', code => { clearTimeout(timeout); resolveExit(code); });
     });
     assert.equal(status, 2, `${stderr}\n${stdout}`);
-    const report = JSON.parse(stdout) as { configuration: { numGpuLayersRequested: number; gpuUse: string }; results: Array<{ state: string; reason?: string; schemaErrors?: Array<{ field: string; constraint: string }>; invalidResponse?: { syntheticFixtureOnly: boolean; responseBytes: number; truncated: boolean; excerpt: string }; estimatedInputTokens: number; inputTokens: number; outputTokens: number }> };
+    const report = JSON.parse(stdout) as { method: string; configuration: { numGpuLayersRequested: number; gpuUse: string }; results: Array<{ state: string; reason?: string; schemaErrors?: Array<{ field: string; constraint: string }>; invalidResponse?: { syntheticFixtureOnly: boolean; responseBytes: number; truncated: boolean; excerpt: string }; estimatedInputTokens: number; inputTokens: number; outputTokens: number }> };
     const result = report.results[0]!;
     assert.equal(postedGpuLayers, 3);
     assert.equal(report.configuration.numGpuLayersRequested, 3);
@@ -88,6 +92,13 @@ test('synthetic runner preserves bounded schema-invalid output and detailed erro
     assert.ok(result.schemaErrors?.some(error => error.constraint === 'additionalProperties'));
     assert.equal(result.invalidResponse?.syntheticFixtureOnly, true);
     assert.match(result.invalidResponse?.excerpt ?? '', /synthetic output retained/);
-    assert.deepEqual([result.estimatedInputTokens, result.inputTokens, result.outputTokens], [3555, 823, 919]);
+    assert.deepEqual([result.inputTokens, result.outputTokens], [823, 919]);
+    assert.ok(result.estimatedInputTokens > 0);
+    assert.equal(report.method, 'procedural-staged');
+    assert.match(stderr, /procedimento .*network-access/);
+    assert.match(stderr, /pergunta sintética 1\/1/);
+    assert.equal(capturedChat.includes('mustMention'), false, 'hidden criteria must not enter model input');
+    assert.equal(JSON.parse(readFileSync(checkpointPath, 'utf8')).results.length, 1, 'completed synthetic case is checkpointed');
+    unlinkSync(checkpointPath);
   } finally { await new Promise<void>(resolveClose => server.close(() => resolveClose())); }
 });
