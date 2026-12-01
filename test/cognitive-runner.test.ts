@@ -16,6 +16,19 @@ test('cognitive single-model runner requires explicit opt-in and never falls bac
   assert.throws(() => execFileSync(process.execPath, ['scripts/run-cognitive-battery.mjs'], { cwd: root, env, encoding: 'utf8' }), /already installed local model; no model is downloaded/);
 });
 
+test('Vertex procedural-staged is separately gated as experimental and cannot run by default', () => {
+  const env: NodeJS.ProcessEnv = { ...process.env, COVIL_COGNITIVE_PROVIDER: 'vertex-ai', COVIL_COGNITIVE_METHOD: 'procedural-staged', COVIL_COGNITIVE_ALLOW_PAID: '1' };
+  delete env.COVIL_COGNITIVE_VERTEX_STAGED_EXPERIMENTAL;
+  assert.throws(() => execFileSync(process.execPath, ['scripts/run-cognitive-battery.mjs'], { cwd: root, env, encoding: 'utf8' }), /procedural-staged is experimental/);
+});
+
+test('Vertex procedural-staged cannot silently exceed its nine-generation COG-001 budget across cases', () => {
+  const env: NodeJS.ProcessEnv = { ...process.env, COVIL_COGNITIVE_PROVIDER: 'vertex-ai', COVIL_COGNITIVE_METHOD: 'procedural-staged',
+    COVIL_COGNITIVE_ALLOW_PAID: '1', COVIL_COGNITIVE_VERTEX_STAGED_EXPERIMENTAL: '1', COVIL_GEMINI_PROJECT: 'covil-test-project',
+    COVIL_COGNITIVE_MAX_CASES: '2' };
+  assert.throws(() => execFileSync(process.execPath, ['scripts/run-cognitive-battery.mjs'], { cwd: root, env, encoding: 'utf8' }), /accepts one synthetic case/);
+});
+
 test('cognitive comparison runner requires at least two exact tags and has no shell execution path', () => {
   const env = { ...process.env, COVIL_OLLAMA_EXPERIMENTAL: '1', COVIL_OLLAMA_MODELS: 'one-model' };
   assert.throws(() => execFileSync(process.execPath, ['scripts/compare-cognitive-battery.mjs'], { cwd: root, env, encoding: 'utf8' }), /2–8 exact, already installed tags/);

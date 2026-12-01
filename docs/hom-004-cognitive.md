@@ -1,5 +1,7 @@
 # Bateria de homologação cognitiva HOM-004
 
+Os métodos `original` e `procedural-staged` são trilhas comparáveis sobre os mesmos casos, versão de critérios e gabaritos ocultos. Cada relatório deve ser identificado pelo campo `method` e mantido separado; resultados não devem ser agregados entre métodos. `procedural-staged` com Vertex exige o opt-in específico documentado em [hom-004.md](hom-004.md). Nenhum dos métodos, isoladamente, homologa um modelo.
+
 `test/cognitive/cases.json` contém apenas cenários enviados ao modelo. As expectativas institucionais ficam em `test/cognitive/expectations.json`, carregadas e aplicadas pelo runner depois da resposta; não são incluídas na requisição. A versão dos critérios fixada em `test/cognitive/expectations.json` é `covil.hom004.cognitive-acceptance/1.0` e deve ser aprovada antes de executar um modelo candidato.
 
 ## Critérios de aceite

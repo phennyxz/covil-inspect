@@ -51,12 +51,13 @@ export class AiInspectionBudget {
     this.activeOutputUsdPerMillion = configModel.outputUsdPerMillionTokens;
   }
 
-  beginGeneration(inputTokens: number, signal?: AbortSignal): void {
+  beginGeneration(inputTokens: number, signal?: AbortSignal, requestedOutputTokens?: number): void {
     this.check(signal);
     if (!Number.isSafeInteger(inputTokens) || inputTokens < 0 || inputTokens > this.limits.maxInputTokens - this.inputTokens) throw new Error('gemini_input_token_budget_exhausted');
     if (this.generationCalls >= this.limits.maxGenerationCalls + this.limits.maxRetries) throw new Error('gemini_generation_budget_exhausted');
     const alreadyReservedOutput = this.outputReservations.reduce((sum, item) => sum + item.tokens, 0);
-    const projectedOutput = Math.min(this.limits.maxOutputTokens, this.limits.maxTotalOutputTokens - this.outputTokens - alreadyReservedOutput);
+    if (requestedOutputTokens !== undefined && (!Number.isSafeInteger(requestedOutputTokens) || requestedOutputTokens < 256 || requestedOutputTokens > this.limits.maxOutputTokens)) throw new Error('gemini_output_token_budget_exhausted');
+    const projectedOutput = Math.min(requestedOutputTokens ?? this.limits.maxOutputTokens, this.limits.maxTotalOutputTokens - this.outputTokens - alreadyReservedOutput);
     if (projectedOutput < 256) throw new Error('gemini_output_token_budget_exhausted');
     const reservedOutputCost = this.outputReservations.reduce((sum, item) => sum + item.tokens * item.outputRate / 1_000_000, 0);
     const knownCost = Object.values(this.providerCosts).reduce((sum, item) => sum + item.input + item.output, 0);

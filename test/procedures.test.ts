@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
+import { Ajv2020 } from 'ajv/dist/2020.js';
 import { loadInstitutionalInstructions, selectProcedures, verifyProcedureResources } from '../src/ai/procedures.js';
 import { validateOllamaConfiguration } from '../src/ai/ollama-provider.js';
 import type { LocalRound } from '../src/deterministic/local-round.js';
@@ -82,6 +83,42 @@ test('Gemini 3.8 Flash Vertex request keeps structured output and native tools w
   const toolAllowance = provider.additionalInputTokenReservation?.(true) ?? 0;
   assert.ok(schemaAllowance > 1_000, 'structured schema reserves a conservative byte-based allowance');
   assert.ok(toolAllowance > schemaAllowance, 'tool declaration increases the structured payload allowance');
+});
+
+test('Vertex synthetic procedural calls serialize projected per-step schemas while retaining locally enforced constraints', async () => {
+  const { GoogleGenAI } = await import('@google/genai');
+  const { VertexGeminiProvider } = await import('../src/ai/vertex-provider.js');
+  const { projectVertexResponseSchema } = await import('../src/ai/vertex-schema.js');
+  const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const schema = { $schema: 'https://json-schema.org/draft/2020-12/schema', $id: 'synthetic-stage', type: 'object', additionalProperties: false,
+    required: ['state', 'observations'], properties: { state: { type: 'string', enum: ['addressed', 'partial'] }, observations: { type: 'array', maxItems: 12, items: {
+      type: 'object', additionalProperties: false, required: ['statement'], properties: { statement: { type: 'string', minLength: 1, maxLength: 100 }, fileRefs: { type: 'array', uniqueItems: true, items: { type: 'string' } } } } } } };
+  const client = new GoogleGenAI({ vertexai: true, project: 'synthetic-project', location: 'global', apiVersion: 'v1', apiKey: 'synthetic-test-only',
+    httpOptions: { retryOptions: { attempts: 1 }, fetch: async (url, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      requests.push({ url: String(url).replace(/\?key=[^&]+/, ''), body });
+      if (String(url).includes(':countTokens')) return new Response(JSON.stringify({ totalTokens: 23 }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: '{"state":"addressed","observations":[]}' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 31, candidatesTokenCount: 11, thoughtsTokenCount: 3 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    } } });
+  const provider = new VertexGeminiProvider({ project: 'synthetic-project', location: 'global', model: 'gemini-3.8-flash' }, client);
+  const contents = [{ role: 'user' as const, parts: [{ text: 'synthetic procedural prompt' }] }];
+  assert.equal(await provider.countTokensWithSchema(contents, schema, new AbortController().signal), 23);
+  const answer = await provider.generateWithSchema({ contents, signal: new AbortController().signal, maxOutputTokens: 512, toolsEnabled: false }, schema);
+  assert.equal(answer.text, '{"state":"addressed","observations":[]}');
+  assert.deepEqual([answer.inputTokensUsed, answer.outputTokensUsed], [31, 14]);
+  assert.equal(requests.length, 2);
+  const projected = projectVertexResponseSchema(schema);
+  const countConfig = (requests[0]!.body.config ?? requests[0]!.body) as { generationConfig: { responseJsonSchema: unknown } };
+  assert.deepEqual(countConfig.generationConfig.responseJsonSchema, projected);
+  assert.deepEqual(((requests[1]!.body.generationConfig as { responseJsonSchema: unknown }).responseJsonSchema), projected);
+  assert.equal(JSON.stringify(projected).includes('additionalProperties'), false);
+  assert.equal(JSON.stringify(projected).includes('minLength'), false);
+  assert.equal(JSON.stringify(projected).includes('maxLength'), false);
+  assert.equal(JSON.stringify(projected).includes('uniqueItems'), false);
+  const validateOriginal = new Ajv2020({ strict: false }).compile(schema);
+  assert.equal(validateOriginal({ state: 'addressed', observations: [], extra: true }), false, 'the unprojected local contract remains authoritative');
+  assert.ok(provider.additionalInputTokenReservationForSchema(schema) >= Buffer.byteLength(JSON.stringify({ responseMimeType: 'application/json', responseJsonSchema: projected })));
 });
 
 test('Vertex schema projection only changes outbound schemas; the original institutional validator retains omitted constraints', async () => {

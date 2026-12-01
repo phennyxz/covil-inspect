@@ -175,7 +175,9 @@ export function validateGeminiConfiguration(config: GeminiConfiguration): Requir
     if (key === 'project' || key === 'location' || key === 'model') continue;
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError('invalid_gemini_budget_configuration');
   }
-  if (result.requestTimeoutMs < 1_000 || result.requestTimeoutMs > 300_000 || result.maxWallMs < result.requestTimeoutMs || result.maxWallMs > 1_800_000 || result.maxInputTokens < 1_000 || result.maxInputTokens > 900_000 || result.maxOutputTokens < 256 || result.maxOutputTokens > 65_536 || result.maxTotalOutputTokens < result.maxOutputTokens || result.maxTotalOutputTokens > 100_000 || result.maxGenerationCalls < 1 || result.maxGenerationCalls > 8 || result.maxRetries < 0 || result.maxRetries > 2 || result.maxComplementaryAnalyses < 0 || result.maxComplementaryAnalyses > 3 || result.maxContextBytes < 16_384 || result.maxContextBytes > 2 * 1024 * 1024 || result.maxEstimatedCostUsd <= 0 || result.maxEstimatedCostUsd > 5) throw new TypeError('gemini_budget_out_of_range');
+  // Nine is needed only by the explicitly gated synthetic procedural-staged COG-001
+  // comparison (eight procedure calls plus consolidation); the institutional default remains five.
+  if (result.requestTimeoutMs < 1_000 || result.requestTimeoutMs > 300_000 || result.maxWallMs < result.requestTimeoutMs || result.maxWallMs > 1_800_000 || result.maxInputTokens < 1_000 || result.maxInputTokens > 900_000 || result.maxOutputTokens < 256 || result.maxOutputTokens > 65_536 || result.maxTotalOutputTokens < result.maxOutputTokens || result.maxTotalOutputTokens > 100_000 || result.maxGenerationCalls < 1 || result.maxGenerationCalls > 9 || result.maxRetries < 0 || result.maxRetries > 2 || result.maxComplementaryAnalyses < 0 || result.maxComplementaryAnalyses > 3 || result.maxContextBytes < 16_384 || result.maxContextBytes > 2 * 1024 * 1024 || result.maxEstimatedCostUsd <= 0 || result.maxEstimatedCostUsd > 5) throw new TypeError('gemini_budget_out_of_range');
   return result;
 }
 

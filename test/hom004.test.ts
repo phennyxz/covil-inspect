@@ -402,6 +402,19 @@ test('Gemini 3.8 Flash cost budget uses the conservative post-promotion standard
   assert.equal(regional.snapshot().outputUsdPerMillionTokens, 8.25);
 });
 
+test('experimental staged generation reserves the requested per-question output cap across nine calls', async () => {
+  const { AiInspectionBudget } = await import('../src/ai/budget.js');
+  const budget = new AiInspectionBudget({ ...config, model: 'gemini-3.8-flash', location: 'global', requestTimeoutMs: 120_000,
+    maxWallMs: 1_200_000, maxInputTokens: 100_000, maxOutputTokens: 8192, maxTotalOutputTokens: 9216,
+    maxGenerationCalls: 9, maxRetries: 0, maxEstimatedCostUsd: 0.75 });
+  for (let index = 0; index < 9; index++) budget.beginGeneration(1000, undefined, 1024);
+  const snapshot = budget.snapshot();
+  assert.equal(snapshot.generationCalls, 9);
+  assert.equal(snapshot.estimatedCostUsd, 0.08262, '9000 reserved input tokens plus 9216 output tokens at fixed global list rates');
+  assert.equal(snapshot.maxEstimatedCostUsd, 0.75);
+  assert.throws(() => budget.beginGeneration(1, undefined, 1024), /gemini_generation_budget_exhausted/);
+});
+
 test('secret redaction removes private keys and common credential forms', () => {
   const value = 'Bearer abcdefghijklmnopqrstuvwxyz123456 ghp_abcdefghijklmnopqrstuvwxyz1234567890 password="highly-secret-value"';
   const clean = redactSensitiveText(value);
