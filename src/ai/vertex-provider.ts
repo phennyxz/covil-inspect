@@ -3,13 +3,14 @@ import outputSchema from '../schemas/ai-analysis.schema.json' with { type: 'json
 import type { GeminiConfiguration, AiProvider, AiProviderRequest, AiProviderResponse } from './contracts.js';
 import { validateGeminiConfiguration } from './contracts.js';
 import { loadInstitutionalInstructions } from './procedures.js';
+import { projectVertexFunctionSchema, projectVertexResponseSchema } from './vertex-schema.js';
 
 const INSTITUTIONAL_INSTRUCTIONS = loadInstitutionalInstructions().content;
 
 export const COMPLEMENTARY_TOOL_DECLARATION: FunctionDeclaration = {
   name: 'request_complementary_analysis',
   description: 'Request one bounded local analysis. The orchestrator validates and may refuse it; this function cannot execute commands or access the host directly.',
-  parametersJsonSchema: {
+  parametersJsonSchema: projectVertexFunctionSchema({
     type: 'object', additionalProperties: false,
     required: ['inspector', 'operation', 'scope', 'justification', 'question'],
     properties: {
@@ -19,7 +20,7 @@ export const COMPLEMENTARY_TOOL_DECLARATION: FunctionDeclaration = {
       justification: { type: 'string', minLength: 1, maxLength: 1000 },
       question: { type: 'string', minLength: 1, maxLength: 1000 },
     },
-  },
+  }),
 };
 
 function registeredTool(): Tool {
@@ -29,7 +30,7 @@ function registeredTool(): Tool {
 /** Gemini 3.x request config: candidateCount is rejected by the API and temperature is ignored. */
 export function vertexStructuredGenerationConfig(options: { signal: AbortSignal; maxOutputTokens: number; toolsEnabled: boolean }) {
   return { systemInstruction: INSTITUTIONAL_INSTRUCTIONS, abortSignal: options.signal, maxOutputTokens: options.maxOutputTokens,
-    responseMimeType: 'application/json' as const, responseJsonSchema: outputSchema,
+    responseMimeType: 'application/json' as const, responseJsonSchema: projectVertexResponseSchema(outputSchema),
     ...(options.toolsEnabled ? { tools: [registeredTool()], toolConfig: { functionCallingConfig: { mode: FunctionCallingConfigMode.AUTO } } } : {}),
     thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } };
 }
@@ -49,7 +50,7 @@ export class VertexGeminiProvider implements AiProvider {
   async countTokens(contents: Content[], toolsEnabled: boolean, signal: AbortSignal): Promise<number> {
     const response = await this.client.models.countTokens({ model: this.configuration.model, contents,
       config: { systemInstruction: INSTITUTIONAL_INSTRUCTIONS, abortSignal: signal,
-        generationConfig: { responseMimeType: 'application/json', responseJsonSchema: outputSchema },
+        generationConfig: { responseMimeType: 'application/json', responseJsonSchema: projectVertexResponseSchema(outputSchema) },
         ...(toolsEnabled ? { tools: [registeredTool()] } : {}) } });
     if (!Number.isSafeInteger(response.totalTokens) || response.totalTokens! < 0) throw new Error('vertex_token_count_invalid');
     return response.totalTokens!;

@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { loadInstitutionalInstructions, selectProcedures, verifyProcedureResources } from '../src/ai/procedures.js';
 import { validateOllamaConfiguration } from '../src/ai/ollama-provider.js';
@@ -55,14 +56,85 @@ test('Ollama endpoint is loopback-only and bounded; hardware profile never claim
 });
 
 test('Gemini 3.8 Flash Vertex request keeps structured output and native tools without rejected generation fields', async () => {
-  const { vertexStructuredGenerationConfig } = await import('../src/ai/vertex-provider.js');
+  const { vertexStructuredGenerationConfig, COMPLEMENTARY_TOOL_DECLARATION } = await import('../src/ai/vertex-provider.js');
+  const { projectVertexFunctionSchema, projectVertexResponseSchema } = await import('../src/ai/vertex-schema.js');
+  const institutionalSchema = (await import('../src/schemas/ai-analysis.schema.json', { with: { type: 'json' } })).default;
   const config = vertexStructuredGenerationConfig({ signal: new AbortController().signal, maxOutputTokens: 1024, toolsEnabled: true });
   assert.equal(config.responseMimeType, 'application/json');
   assert.ok(config.responseJsonSchema);
   assert.ok(config.tools);
   assert.ok(config.toolConfig);
+  assert.deepEqual(config.responseJsonSchema, projectVertexResponseSchema(institutionalSchema));
+  const toolSchema = COMPLEMENTARY_TOOL_DECLARATION.parametersJsonSchema as Record<string, unknown>;
+  assert.deepEqual(toolSchema, projectVertexFunctionSchema(toolSchema));
+  const toolProperties = toolSchema.properties as Record<string, { enum?: string[]; items?: Record<string, unknown> }>;
+  assert.deepEqual(toolProperties.inspector?.enum, ['clamav', 'yara', 'osv-scanner', 'gitleaks', 'retirejs', 'semgrep', 'covil-ast', 'context']);
+  assert.deepEqual(toolProperties.operation?.enum, ['analyze', 'retrieve']);
+  assert.equal('additionalProperties' in toolSchema, false);
+  assert.equal(JSON.stringify(toolSchema).includes('uniqueItems'), false);
+  assert.equal(JSON.stringify(toolSchema).includes('minItems'), false);
+  assert.equal(JSON.stringify(toolSchema).includes('minLength'), false);
   assert.equal('candidateCount' in config, false);
   assert.equal('temperature' in config, false);
+});
+
+test('Vertex schema projection only changes outbound schemas; the original institutional validator retains omitted constraints', async () => {
+  const { projectVertexResponseSchema } = await import('../src/ai/vertex-schema.js');
+  const { isValidHom004Payload } = await import('../src/ai/inspector.js');
+  const institutional = (await import('../src/schemas/ai-analysis.schema.json', { with: { type: 'json' } })).default;
+  const projected = projectVertexResponseSchema(institutional);
+  const projectedJson = JSON.stringify(projected);
+  assert.equal(projectedJson.includes('additionalProperties'), false);
+  assert.equal(projectedJson.includes('minLength'), false);
+  assert.equal(projectedJson.includes('maxLength'), false);
+  assert.equal(projectedJson.includes('uniqueItems'), false);
+  const valid = { summary: 'synthetic', findings: [], behaviorAssessments: [], uncertainties: [], limitations: [],
+    ageRating: { suggested: 'none', descriptors: [], justification: 'synthetic', confidence: 0.5 } };
+  assert.equal(isValidHom004Payload(valid), true);
+  assert.equal(isValidHom004Payload({ ...valid, summary: '' }), false);
+  assert.equal(isValidHom004Payload({ ...valid, extra: 'forbidden by institutional contract' }), false);
+});
+
+test('Vertex SDK serializes the projected provider schemas to the v1 request while local institutional schema stays unchanged', async () => {
+  const { GoogleGenAI } = await import('@google/genai');
+  const { vertexStructuredGenerationConfig } = await import('../src/ai/vertex-provider.js');
+  const schema = (await import('../src/schemas/ai-analysis.schema.json', { with: { type: 'json' } })).default;
+  let requestUrl = '';
+  let requestBody: Record<string, unknown> | undefined;
+  const client = new GoogleGenAI({ vertexai: true, project: 'synthetic-project', location: 'global', apiVersion: 'v1', apiKey: 'synthetic-test-only',
+    httpOptions: { retryOptions: { attempts: 1 }, fetch: async (url, init) => {
+      requestUrl = String(url).replace(/\?key=[^&]+/, '');
+      requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: '{}' }] }, finishReason: 'STOP' }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } });
+    } } });
+  await client.models.generateContent({ model: 'gemini-3.8-flash', contents: [{ role: 'user', parts: [{ text: 'synthetic 2+2' }] }],
+    config: vertexStructuredGenerationConfig({ signal: new AbortController().signal, maxOutputTokens: 256, toolsEnabled: true }) });
+  assert.match(requestUrl, /^https:\/\/aiplatform\.googleapis\.com\/v1\/projects\/synthetic-project\/locations\/global\/publishers\/google\/models\/gemini-3\.8-flash:generateContent$/);
+  const generationConfig = requestBody?.generationConfig as Record<string, unknown>;
+  assert.deepEqual(generationConfig.responseJsonSchema, (await import('../src/ai/vertex-schema.js')).projectVertexResponseSchema(schema));
+  const tools = requestBody?.tools as Array<{ functionDeclarations: Array<{ parametersJsonSchema: Record<string, unknown> }> }>;
+  assert.equal('additionalProperties' in tools[0]!.functionDeclarations[0]!.parametersJsonSchema, false);
+  const originalProperties = schema.properties as Record<string, unknown>;
+  const originalSummary = originalProperties.summary as Record<string, unknown>;
+  const originalFindings = originalProperties.findings as { items: { properties: Record<string, unknown> } };
+  const originalFileRefs = originalFindings.items.properties.fileRefs as Record<string, unknown>;
+  assert.ok('minLength' in originalSummary);
+  assert.ok('uniqueItems' in originalFileRefs);
+});
+
+test('Vertex progressive diagnostic is plan-only by default and enforces explicit authorization before any API client call', () => {
+  const output = execFileSync(process.execPath, ['scripts/vertex-schema-diagnostic.mjs'], { encoding: 'utf8' });
+  const plan = JSON.parse(output) as { state: string; plan: { maxBillableGenerationCalls: number; conservativeCostEstimateUsd: number; includesCognitiveCase: boolean }; tests: Array<{ id: string }> };
+  assert.equal(plan.state, 'plan_only');
+  assert.equal(plan.plan.maxBillableGenerationCalls, 12);
+  assert.equal(plan.plan.conservativeCostEstimateUsd, 0.3402);
+  assert.equal(plan.plan.includesCognitiveCase, false);
+  assert.ok(plan.tests.some(item => item.id === 'VTX-001'));
+  assert.ok(plan.tests.some(item => item.id === 'VTX-006'));
+  const denied = spawnSync(process.execPath, ['scripts/vertex-schema-diagnostic.mjs', '--apply'], { encoding: 'utf8', env: { ...process.env, COVIL_VERTEX_DIAGNOSTIC_AUTHORIZED: '' } });
+  assert.notEqual(denied.status, 0);
+  assert.match(denied.stderr, /explicit_operator_authorization_required/);
 });
 
 test('synthetic cognitive runner retains bounded invalid output and reports exact schema fields and constraints', async () => {
