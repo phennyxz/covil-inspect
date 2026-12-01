@@ -7,7 +7,7 @@ test('Colab cognitive notebook has three execution cells and stays synthetic-onl
   const notebook = JSON.parse(readFileSync('notebooks/hom004-cognitive-colab.ipynb', 'utf8')) as { nbformat: number; cells: Array<{ cell_type: string; source: string[] }> };
   assert.equal(notebook.nbformat, 4);
   assert.equal(notebook.cells.filter(cell => cell.cell_type === 'code').length, 3);
-  const source = notebook.cells.flatMap(cell => cell.source).join('\n');
+  const source = `${notebook.cells.flatMap(cell => cell.source).join('\n')}\n${readFileSync('scripts/colab_ollama_runtime.py', 'utf8')}`;
   assert.ok(source.includes('test/cognitive/cases.json'));
   assert.ok(source.includes('scripts/run-cognitive-battery.mjs'));
   assert.ok(source.includes('OLLAMA_HOST'));
@@ -19,17 +19,24 @@ test('Colab cognitive notebook has three execution cells and stays synthetic-onl
   assert.ok(source.includes('files.download'));
   assert.ok(source.includes('GPU_MODE = "auto"'));
   assert.ok(source.includes('procedural-staged'));
-  assert.ok(source.includes('OLLAMA_INSTALLER_SHA256'));
-  assert.ok(source.includes('17659c2456c9e65a3b11056b76da51774911cb822f47bf44f7f3ecc0c40528a8'));
+  assert.ok(source.includes('OLLAMA_RELEASE_MANIFEST_SHA256'));
+  assert.ok(source.includes('OLLAMA_RELEASE_ASSET_SHA256'));
+  assert.ok(source.includes('9f41f175fc86149112000b8d02c94beb2cb967cfb535880034dd2597ab8e96aa'));
+  assert.ok(source.includes('8eb99f9dd91c82f4c51a2c891415bfbdf07bd43f627d82514c47dfd613d2070f'));
+  assert.ok(source.includes('ollama-linux-amd64.tar.zst'));
+  assert.ok(source.includes('verify_release_checksum_manifest'));
+  assert.ok(source.includes('extract_verified_ollama_archive'));
+  assert.ok(source.includes('publish_ollama_installation'));
+  assert.equal(source.includes('OLLAMA_VERSION":OLLAMA_VERSION_PIN'), false, 'a Git tag must not be passed as the download service version parameter');
   assert.ok(source.includes('OLLAMA_VERSION_PIN'));
-  assert.ok(source.includes('OLLAMA_VERSION.lstrip("v") != OLLAMA_VERSION_PIN.lstrip("v")'));
+  assert.ok(source.includes('OLLAMA_VERSION.lstrip("v") != OLLAMA_VERSION_TEXT'));
   assert.ok(source.includes('nvidia-smi não instalado/disponível'));
   assert.ok(source.includes('gpuDiagnostics'));
   assert.equal(source.includes('https://ollama.com/install.sh'), false, 'must not execute the mutable remote install script');
   for (const tag of ['qwen2.5-coder:1.5b', 'qwen3.5:4b', 'qwen2.5-coder:7b', 'qwen3:8b']) assert.ok(source.includes(tag));
   assert.ok(source.includes('COVIL_COGNITIVE_REPORT_PATH'));
   assert.ok(source.includes('COVIL_COGNITIVE_RUN_ID'));
-  assert.ok(source.includes('ollama-installer-dependencies.log'));
+  assert.ok(source.includes('ollama-release-dependencies.log'));
   assert.ok(source.includes('prepare_installer_dependencies'));
   assert.ok(source.includes('inspect_listeners'));
   assert.ok(source.includes('ensure_loopback_server'));
@@ -110,6 +117,13 @@ with tempfile.TemporaryDirectory() as td:
         assert 'Could not start Ollama subprocess' in str(e) and 'FileNotFoundError' in str(e)
     class Exited:
         def poll(self): return 23
+    blocked_launches=[]
+    try:
+        r.ensure_loopback_server(inspect=lambda:safe, health_check=lambda _:False,
+            start_process=lambda host:blocked_launches.append(host), process=Exited(), attempts=1, sleeper=lambda _:None)
+        raise AssertionError('a safe existing listener without Ollama API must not trigger another process')
+    except r.RuntimeSetupError as e:
+        assert 'não iniciarei outro servidor' in str(e) and not blocked_launches
     try:
         r.ensure_loopback_server(inspect=lambda:{'state':'absent'}, health_check=lambda _:False,
             start_process=lambda _:Exited(), attempts=2, sleeper=lambda _:None)
@@ -125,6 +139,46 @@ with tempfile.TemporaryDirectory() as td:
         assert 'code 17' in str(e) and str(log) in str(e)
         assert 'out-marker' in log.read_text() and 'stderr-marker' in log.read_text()
 print('Colab Ollama runtime regressions: PASS')
+`;
+  execFileSync('python3', ['-c', script], { encoding: 'utf8' });
+});
+
+test('Ollama release manifest pins the official amd64 asset and extraction refuses unverified bytes', () => {
+  const script = String.raw`
+import hashlib, os, pathlib, subprocess, sys, tempfile
+sys.dont_write_bytecode=True
+sys.path.insert(0,'scripts')
+import colab_ollama_runtime as r
+with tempfile.TemporaryDirectory() as td:
+    digest='a'*64
+    manifest=f'{digest}  ./ollama-linux-amd64.tar.zst\n'.encode()
+    manifest_hash=hashlib.sha256(manifest).hexdigest()
+    assert r.verify_release_checksum_manifest(manifest,asset_name='ollama-linux-amd64.tar.zst',
+        expected_manifest_sha256=manifest_hash,expected_asset_sha256=digest)==digest
+    for bad in (b'bad',manifest.replace(digest.encode(),b'b'*64)):
+        try:
+            r.verify_release_checksum_manifest(bad,asset_name='ollama-linux-amd64.tar.zst',
+                expected_manifest_sha256=manifest_hash,expected_asset_sha256=digest)
+            raise AssertionError('invalid checksum manifest accepted')
+        except r.RuntimeSetupError: pass
+    archive=pathlib.Path(td)/'asset.tar.zst'; archive.write_bytes(b'not-the-pinned-asset')
+    calls=[]
+    try:
+        r.extract_verified_ollama_archive(archive,pathlib.Path(td)/'stage',expected_sha256=digest,
+            log_path=pathlib.Path(td)/'extract.log',popen=lambda *a,**kw:calls.append(a))
+        raise AssertionError('unverified archive extracted')
+    except r.RuntimeSetupError as e:
+        assert 'was not extracted' in str(e) and not calls
+    stage=pathlib.Path(td)/'prepared'; (stage/'bin').mkdir(parents=True); (stage/'lib/ollama').mkdir(parents=True)
+    binary=stage/'bin/ollama'; binary.write_text('#!/bin/sh\nexit 0\n'); binary.chmod(0o755)
+    target=r.publish_ollama_installation(stage,pathlib.Path(td)/'install-root')
+    assert target.is_file() and os.access(target,os.X_OK) and (pathlib.Path(td)/'install-root/lib/ollama').is_dir()
+    try:
+        r.publish_ollama_installation(stage,pathlib.Path(td)/'install-root')
+        raise AssertionError('existing installation was overwritten')
+    except r.RuntimeSetupError as e:
+        assert 'Refusing to replace' in str(e)
+print('Ollama pinned release integrity regressions: PASS')
 `;
   execFileSync('python3', ['-c', script], { encoding: 'utf8' });
 });

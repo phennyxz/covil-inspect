@@ -3,31 +3,131 @@
 from __future__ import annotations
 
 import ipaddress
+import hashlib
 import os
 import shutil
 import struct
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Callable, Iterable
 
 
-REQUIRED_INSTALLER_COMMANDS = ("curl", "awk", "grep", "sed", "tee", "xargs", "tar", "zstd")
+REQUIRED_INSTALLER_COMMANDS = ("curl", "tar", "zstd")
 APT_PACKAGES = {
     "curl": "curl",
-    "awk": "mawk",
-    "grep": "grep",
-    "sed": "sed",
-    "tee": "coreutils",
-    "xargs": "findutils",
     "tar": "tar",
     "zstd": "zstd",
 }
 LISTEN_STATE = "0A"
+OLLAMA_RELEASE_TAG = "v0.40.19"
+OLLAMA_RELEASE_MANIFEST_SHA256 = "9f41f175fc86149112000b8d02c94beb2cb967cfb535880034dd2597ab8e96aa"
+OLLAMA_RELEASE_ASSET = "ollama-linux-amd64.tar.zst"
+OLLAMA_RELEASE_ASSET_SHA256 = "8eb99f9dd91c82f4c51a2c891415bfbdf07bd43f627d82514c47dfd613d2070f"
 
 
 class RuntimeSetupError(RuntimeError):
     """A safe setup failure with an operator-facing diagnostic."""
+
+
+def verify_release_checksum_manifest(
+    manifest: bytes,
+    *,
+    asset_name: str = OLLAMA_RELEASE_ASSET,
+    expected_manifest_sha256: str = OLLAMA_RELEASE_MANIFEST_SHA256,
+    expected_asset_sha256: str = OLLAMA_RELEASE_ASSET_SHA256,
+) -> str:
+    actual_manifest_sha256 = hashlib.sha256(manifest).hexdigest()
+    if actual_manifest_sha256 != expected_manifest_sha256:
+        raise RuntimeSetupError(f"Official Ollama checksum manifest SHA-256 mismatch: {actual_manifest_sha256}")
+    matches = []
+    for line in manifest.decode("ascii", errors="strict").splitlines():
+        fields = line.split()
+        if len(fields) != 2:
+            continue
+        if fields[1].lstrip("*") in (asset_name, f"./{asset_name}"):
+            matches.append(fields[0].lower())
+    if len(matches) != 1 or matches[0] != expected_asset_sha256:
+        raise RuntimeSetupError(f"Official checksum manifest has no unique expected digest for {asset_name}")
+    return matches[0]
+
+
+def sha256_file(path: str | Path, *, chunk_size: int = 8 * 1024 * 1024) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as source:
+        while chunk := source.read(chunk_size):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def extract_verified_ollama_archive(
+    archive: str | Path,
+    destination: str | Path,
+    *,
+    expected_sha256: str = OLLAMA_RELEASE_ASSET_SHA256,
+    log_path: str | Path,
+    popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
+) -> None:
+    archive_path = Path(archive)
+    target = Path(destination)
+    actual = sha256_file(archive_path)
+    if actual != expected_sha256:
+        raise RuntimeSetupError(f"Ollama release asset SHA-256 mismatch: expected {expected_sha256}, received {actual}; archive was not extracted")
+    if target.exists() and any(target.iterdir()):
+        raise RuntimeSetupError(f"Ollama extraction destination is not empty: {target}")
+    target.mkdir(parents=True, exist_ok=True)
+    log = Path(log_path)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with tempfile.TemporaryFile() as zstd_errors, tempfile.TemporaryFile() as tar_errors:
+            decoder = popen(["zstd", "-dc", str(archive_path)], stdout=subprocess.PIPE, stderr=zstd_errors)
+            assert decoder.stdout is not None
+            try:
+                extractor = popen(["tar", "-xf", "-", "-C", str(target)], stdin=decoder.stdout,
+                                  stdout=subprocess.DEVNULL, stderr=tar_errors)
+            except OSError:
+                decoder.kill()
+                decoder.wait()
+                raise
+            decoder.stdout.close()
+            tar_code = extractor.wait()
+            zstd_code = decoder.wait()
+            zstd_errors.seek(0); tar_errors.seek(0)
+            zstd_text = zstd_errors.read().decode("utf-8", errors="replace")[-4000:]
+            tar_text = tar_errors.read().decode("utf-8", errors="replace")[-4000:]
+        log.write_text(f"asset={archive_path.name}\nsha256={actual}\nzstd_exit={zstd_code}\ntar_exit={tar_code}\n--- zstd stderr ---\n{zstd_text}\n--- tar stderr ---\n{tar_text}\n", encoding="utf-8")
+        log.chmod(0o600)
+    except OSError as error:
+        raise RuntimeSetupError(f"Could not extract verified Ollama archive ({type(error).__name__}): {error}; details: {log}") from error
+    if zstd_code != 0 or tar_code != 0:
+        raise RuntimeSetupError(f"Ollama archive extraction failed (zstd={zstd_code}, tar={tar_code}); details: {log}")
+    binary = target / "bin/ollama"
+    libraries = target / "lib/ollama"
+    if not binary.is_file() or not os.access(binary, os.X_OK) or not libraries.is_dir():
+        raise RuntimeSetupError("Verified Ollama archive did not contain executable bin/ollama and lib/ollama")
+
+
+def publish_ollama_installation(staging: str | Path, install_root: str | Path = "/usr/local") -> Path:
+    stage = Path(staging)
+    root = Path(install_root)
+    source_binary = stage / "bin/ollama"
+    source_libraries = stage / "lib/ollama"
+    target_binary = root / "bin/ollama"
+    target_libraries = root / "lib/ollama"
+    if target_binary.exists() or target_binary.is_symlink() or target_libraries.exists() or target_libraries.is_symlink():
+        raise RuntimeSetupError("Refusing to replace a pre-existing or partial Ollama installation")
+    if not source_binary.is_file() or not os.access(source_binary, os.X_OK) or not source_libraries.is_dir():
+        raise RuntimeSetupError("Staged Ollama installation is incomplete")
+    (root / "bin").mkdir(parents=True, exist_ok=True)
+    (root / "lib").mkdir(parents=True, exist_ok=True)
+    os.replace(source_libraries, target_libraries)
+    try:
+        os.replace(source_binary, target_binary)
+    except OSError:
+        os.replace(target_libraries, source_libraries)
+        raise
+    return target_binary
 
 
 def missing_installer_commands(which: Callable[[str], str | None] = shutil.which) -> list[str]:
@@ -186,6 +286,9 @@ def ensure_loopback_server(
                 return {"process": current_process, "host": host, "reused": not started_here, "listeners": result["listeners"]}
             if current_process is None:
                 raise RuntimeSetupError("A porta 11434 já possui listener loopback, mas a API não respondeu; não iniciarei um segundo servidor sobre um listener existente.")
+            poll = getattr(current_process, "poll", None)
+            if callable(poll) and poll() is not None and not started_here:
+                raise RuntimeSetupError(f"O listener loopback existente não respondeu à API e o processo Ollama anterior encerrou com código {poll()}; não iniciarei outro servidor.")
         elif state != "absent":
             raise RuntimeSetupError(f"Unexpected listener inspection state: {state}")
         if current_process is not None:
