@@ -7,7 +7,7 @@ import { isValidHom004Payload } from '../dist/src/ai/inspector.js';
 import { projectVertexResponseSchemaVariant } from '../dist/src/ai/vertex-schema.js';
 import { COMPLEMENTARY_TOOL_DECLARATION } from '../dist/src/ai/vertex-provider.js';
 import { loadInstitutionalInstructions } from '../dist/src/ai/procedures.js';
-import { buildVertexSchemaDiagnosticPlan, requireVertexDiagnosticAuthorization, VERTEX_SCHEMA_DIAGNOSTIC_LIMITS as LIMITS } from '../dist/src/ai/vertex-diagnostic-plan.js';
+import { buildVertexSchemaDiagnosticPlan, requireVertexDiagnosticAuthorization, summarizeVertexDiagnosticUsage, VERTEX_SCHEMA_DIAGNOSTIC_LIMITS as LIMITS } from '../dist/src/ai/vertex-diagnostic-plan.js';
 
 const MODEL = process.env.COVIL_GEMINI_MODEL ?? 'gemini-3.8-flash';
 const LOCATION = process.env.COVIL_GEMINI_LOCATION ?? 'global';
@@ -15,6 +15,7 @@ const PROJECT = process.env.COVIL_GEMINI_PROJECT;
 const APPLY = process.argv.includes('--apply');
 const AUTHORIZED = process.env.COVIL_VERTEX_DIAGNOSTIC_AUTHORIZED === '1';
 const PLAN = buildVertexSchemaDiagnosticPlan(MODEL, LOCATION);
+const plan = PLAN;
 const schema = JSON.parse(await readFile(new URL('../src/schemas/ai-analysis.schema.json', import.meta.url), 'utf8'));
 const variants = [
   ['drop_maxItems_gte_30', { removeLargeArrayMaxima: true }],
@@ -46,7 +47,7 @@ if (PLAN.conservativeCostEstimateUsd > LIMITS.hardCostCapUsd) throw new Error('d
 const client = new GoogleGenAI({ vertexai: true, project: PROJECT, location: LOCATION, apiVersion: 'v1',
   httpOptions: { timeout: LIMITS.requestTimeoutMs, retryOptions: { attempts: 1 } } });
 const report = { schemaVersion: 'covil.vertex-focused-diagnostic/1.0', state: 'running', plan,
-  startedAt: new Date().toISOString(), vtx005: [], vtx006: { state: 'not_run', reason: 'requires_locally_valid_vtx005' } };
+  startedAt: new Date().toISOString(), vtx005: [], vtx006: { state: 'not_run' } };
 const baseContents = [{ role: 'user', parts: [{ text: 'Synthetic compatibility test only. Return the smallest valid JSON object for this schema: summary="Synthetic schema check"; findings=[]; behaviorAssessments=[]; uncertainties=[]; limitations=[]; ageRating={suggested:"none",descriptors:[],justification:"Synthetic",confidence:0}. Do not invent evidence.' }] }];
 
 async function request(config, contents, label) {
@@ -142,8 +143,15 @@ if (acceptedSchema) {
       const final = await request(functionCallConfig, contents, 'VTX-006-tool_result_and_structured_response');
       report.vtx006.result = final.row;
       if (final.response?.text) {
-        try { report.vtx006.responseInstitutionalSchema = isValidHom004Payload(JSON.parse(final.response.text)) ? 'valid' : 'invalid'; }
-        catch { report.vtx006.responseInstitutionalSchema = 'invalid_json'; }
+        try {
+          const valid = isValidHom004Payload(JSON.parse(final.response.text));
+          report.vtx006.result.jsonState = 'valid_json';
+          report.vtx006.result.institutionalSchemaState = valid ? 'valid' : 'invalid';
+          report.vtx006.responseInstitutionalSchema = valid ? 'valid' : 'invalid';
+        } catch {
+          report.vtx006.result.jsonState = 'invalid_json';
+          report.vtx006.responseInstitutionalSchema = 'invalid_json';
+        }
       }
     }
   } else report.vtx006.toolCall = { state: 'not_requested_or_invalid', toolCallCount: calls.length };
@@ -156,6 +164,9 @@ report.completedAt = new Date().toISOString();
 report.durationMs = Math.round(performance.now() - state.started);
 report.generationCalls = state.generations;
 report.countTokenCalls = state.countTokens;
+const usageRows = [...report.vtx005, ...(report.vtx006.request ? [report.vtx006.request] : []), ...(report.vtx006.result ? [report.vtx006.result] : [])];
+report.usageAccounting = summarizeVertexDiagnosticUsage(usageRows, { inputUsdPerMillionTokens: LIMITS.inputUsdPerMillionTokens,
+  outputUsdPerMillionTokens: LIMITS.outputUsdPerMillionTokens });
 report.state = !acceptedSchema ? 'no_functional_projection_found' : report.vtx006.state === 'completed' ? 'completed' : 'partial';
 const maxCost = (state.generations * LIMITS.maxInputTokensPerCall * LIMITS.inputUsdPerMillionTokens +
   state.generations * LIMITS.maxOutputTokensPerCall * LIMITS.outputUsdPerMillionTokens) / 1_000_000 * LIMITS.costMargin;

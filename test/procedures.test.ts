@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { loadInstitutionalInstructions, selectProcedures, verifyProcedureResources } from '../src/ai/procedures.js';
 import { validateOllamaConfiguration } from '../src/ai/ollama-provider.js';
@@ -147,7 +148,7 @@ test('Vertex SDK serializes the projected provider schemas to the v1 request whi
 });
 
 test('Vertex diagnostic plan is bounded below the approved cost cap and the API gate requires explicit authorization', async () => {
-  const { buildVertexSchemaDiagnosticPlan, requireVertexDiagnosticAuthorization } = await import('../src/ai/vertex-diagnostic-plan.js');
+  const { buildVertexSchemaDiagnosticPlan, requireVertexDiagnosticAuthorization, summarizeVertexDiagnosticUsage } = await import('../src/ai/vertex-diagnostic-plan.js');
   const plan = buildVertexSchemaDiagnosticPlan('gemini-3.8-flash', 'global');
   assert.equal(plan.maxBillableGenerationCalls, 7);
   assert.equal(plan.maxInputTokensPerCall, 7_000);
@@ -158,6 +159,26 @@ test('Vertex diagnostic plan is bounded below the approved cost cap and the API 
   assert.equal(plan.includesSyntheticDataOnly, true);
   assert.throws(() => requireVertexDiagnosticAuthorization(true, false), /explicit_operator_authorization_required/);
   assert.doesNotThrow(() => requireVertexDiagnosticAuthorization(true, true));
+  const usage = summarizeVertexDiagnosticUsage([
+    { countTokensEstimate: 10, inputTokensReported: 20, candidatesTokensReported: 3, thinkingTokensReported: 5 },
+    { countTokensEstimate: 11, inputTokensReported: 25, candidatesTokensReported: 7, thinkingTokensReported: null },
+  ], { inputUsdPerMillionTokens: 1.5, outputUsdPerMillionTokens: 7.5 });
+  assert.equal(usage.countTokensEstimate, 21);
+  assert.equal(usage.inputTokensReported, 45);
+  assert.equal(usage.thinkingTokensReported, null);
+  assert.equal(usage.thinkingTokensKnown, 5);
+  assert.equal(usage.outputTokensReported, null);
+  assert.equal(usage.confirmedCostUsd, null);
+  assert.equal(usage.knownMetricCostLowerBoundUsd, 0.00018);
+});
+
+test('focused Vertex diagnostic plan command emits a clean JSON plan without making requests', () => {
+  const result = spawnSync(process.execPath, ['scripts/vertex-focused-diagnostic.mjs'], { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(result.status, 0, result.stderr);
+  const plan = JSON.parse(result.stdout);
+  assert.equal(plan.state, 'plan_only');
+  assert.equal(plan.noCallsMade, true);
+  assert.equal(plan.plan.maxBillableGenerationCalls, 7);
 });
 
 test('synthetic cognitive runner retains bounded invalid output and reports exact schema fields and constraints', async () => {
