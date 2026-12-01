@@ -6,20 +6,21 @@ import { Ajv2020 } from 'ajv/dist/2020.js';
 import { projectVertexFunctionSchema, projectVertexResponseSchema } from '../dist/src/ai/vertex-schema.js';
 import { loadInstitutionalInstructions } from '../dist/src/ai/procedures.js';
 import { isValidHom004Payload } from '../dist/src/ai/inspector.js';
+import { buildVertexSchemaDiagnosticPlan, requireVertexDiagnosticAuthorization, VERTEX_SCHEMA_DIAGNOSTIC_LIMITS as LIMITS } from '../dist/src/ai/vertex-diagnostic-plan.js';
 import { COMPLEMENTARY_TOOL_DECLARATION } from '../dist/src/ai/vertex-provider.js';
 
 const MODEL = process.env.COVIL_GEMINI_MODEL ?? 'gemini-3.8-flash';
 const LOCATION = process.env.COVIL_GEMINI_LOCATION ?? 'global';
 const PROJECT = process.env.COVIL_GEMINI_PROJECT;
-const MAX_INPUT = 10_000;
-const MAX_OUTPUT = 1_024;
-const MAX_CALLS = 12;
-const MAX_COST_USD = 0.35;
-const MAX_WALL_MS = 15 * 60_000;
-const REQUEST_TIMEOUT_MS = 120_000;
-const IN_USD_PER_M = 1.5;
-const OUT_USD_PER_M = 7.5;
-const ESTIMATED_CEILING = ((MAX_CALLS * MAX_INPUT * IN_USD_PER_M) + (MAX_CALLS * MAX_OUTPUT * OUT_USD_PER_M)) / 1_000_000 * 1.25;
+const MAX_INPUT = LIMITS.maxInputTokensPerCall;
+const MAX_OUTPUT = LIMITS.maxOutputTokensPerCall;
+const MAX_CALLS = LIMITS.maxBillableGenerationCalls;
+const MAX_WALL_MS = LIMITS.maxWallMs;
+const REQUEST_TIMEOUT_MS = LIMITS.requestTimeoutMs;
+const IN_USD_PER_M = LIMITS.inputUsdPerMillionTokens;
+const OUT_USD_PER_M = LIMITS.outputUsdPerMillionTokens;
+const PLAN = buildVertexSchemaDiagnosticPlan(MODEL, LOCATION);
+const ESTIMATED_CEILING = PLAN.conservativeCostEstimateUsd;
 const AUTH = process.env.COVIL_VERTEX_DIAGNOSTIC_AUTHORIZED === '1';
 const APPLY = process.argv.includes('--apply');
 const fullSchema = JSON.parse(await readFile(new URL('../src/schemas/ai-analysis.schema.json', import.meta.url), 'utf8'));
@@ -71,9 +72,10 @@ function safeMessage(error) {
 }
 
 function apiError(error) {
-  const message = safeMessage(error);
+  const value = error && typeof error === 'object' ? error : new Error(String(error));
+  const message = safeMessage(value);
   let api = {};
-  try { api = JSON.parse(error.message); } catch { /* SDK may expose a non-JSON message. */ }
+  try { api = JSON.parse(value.message); } catch { /* SDK may expose a non-JSON message. */ }
   const inner = api.error && typeof api.error === 'object' ? api.error : api;
   const details = Array.isArray(inner.details) ? inner.details.slice(0, 8).map(item => ({
     reason: typeof item.reason === 'string' ? item.reason.slice(0, 120) : undefined,
@@ -83,30 +85,38 @@ function apiError(error) {
       description: typeof violation.description === 'string' ? safeMessage(new Error(violation.description)).slice(0, 240) : undefined,
     })) : undefined,
   })) : [];
-  return { httpStatus: Number.isInteger(error.status) ? error.status : null,
+  const status = Number.isInteger(value.status) ? value.status : null;
+  const messageText = value.message;
+  const errorName = typeof value.name === 'string' ? value.name : '';
+  const category = /per_request_input_token_cap_exceeded|countTokens_invalid_result/.test(messageText) ? 'local_budget_or_count_validation'
+    : status === 401 ? 'authentication_failure'
+      : status === 403 ? 'authorization_failure'
+        : status === 404 ? 'model_or_endpoint_unavailable'
+          : status === 400 ? 'invalid_argument_generation_or_schema'
+            : status === 429 ? 'quota_or_rate_limit'
+              : status === 408 || status === 504 || errorName === 'TimeoutError' || errorName === 'AbortError' ? 'timeout'
+                : status !== null && status >= 500 ? 'provider_service_failure'
+                  : status === null && /ECONN|ENOTFOUND|EAI_AGAIN|fetch failed/i.test(messageText) ? 'transport_failure'
+                    : 'provider_failure_cause_unknown';
+  return { httpStatus: status,
+    category,
     code: typeof inner.status === 'string' ? inner.status : (typeof inner.code === 'number' ? String(inner.code) : null),
     message: typeof inner.message === 'string' ? safeMessage(new Error(inner.message)) : message,
     details,
   };
 }
 
-const plan = { model: MODEL, location: LOCATION, apiVersion: 'v1', maxBillableGenerationCalls: MAX_CALLS,
-  maxInputTokensPerCall: MAX_INPUT, maxOutputTokensPerCall: MAX_OUTPUT,
-  maxReservedInputTokens: MAX_CALLS * MAX_INPUT, maxReservedOutputTokens: MAX_CALLS * MAX_OUTPUT,
-  maxWallMs: MAX_WALL_MS, perTestTimeoutMs: REQUEST_TIMEOUT_MS,
-  standardPriceUsdPerMillion: { input: IN_USD_PER_M, output: OUT_USD_PER_M },
-  conservativeCostEstimateUsd: Number(ESTIMATED_CEILING.toFixed(4)), hardCostCapUsd: MAX_COST_USD,
-  countTokensCalls: 'up to 12; documented as non-billable', retryCount: 0,
-  includesCognitiveCase: false, includesSyntheticDataOnly: true };
+const plan = PLAN;
 
 if (!APPLY) {
   process.stdout.write(`${JSON.stringify({ state: 'plan_only', plan, tests: tests.map(({ id, name }) => ({ id, name })) }, null, 2)}\n`);
   process.stderr.write('No Vertex requests were made. Add --apply and COVIL_VERTEX_DIAGNOSTIC_AUTHORIZED=1 only after explicit operator approval.\n');
   process.exit(0);
 }
+requireVertexDiagnosticAuthorization(APPLY, AUTH);
 if (!AUTH) throw new Error('explicit_operator_authorization_required: set COVIL_VERTEX_DIAGNOSTIC_AUTHORIZED=1 after approving the displayed request and cost ceiling');
 if (!PROJECT) throw new Error('COVIL_GEMINI_PROJECT_required');
-if (ESTIMATED_CEILING > MAX_COST_USD) throw new Error('diagnostic_cost_ceiling_exceeded');
+if (ESTIMATED_CEILING > LIMITS.hardCostCapUsd) throw new Error('diagnostic_cost_ceiling_exceeded');
 
 const client = new GoogleGenAI({ vertexai: true, project: PROJECT, location: LOCATION, apiVersion: 'v1',
   httpOptions: { timeout: REQUEST_TIMEOUT_MS, retryOptions: { attempts: 1 } } });

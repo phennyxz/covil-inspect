@@ -1,5 +1,4 @@
 import { strict as assert } from 'node:assert';
-import { execFileSync, spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { loadInstitutionalInstructions, selectProcedures, verifyProcedureResources } from '../src/ai/procedures.js';
 import { validateOllamaConfiguration } from '../src/ai/ollama-provider.js';
@@ -123,18 +122,18 @@ test('Vertex SDK serializes the projected provider schemas to the v1 request whi
   assert.ok('uniqueItems' in originalFileRefs);
 });
 
-test('Vertex progressive diagnostic is plan-only by default and enforces explicit authorization before any API client call', () => {
-  const output = execFileSync(process.execPath, ['scripts/vertex-schema-diagnostic.mjs'], { encoding: 'utf8' });
-  const plan = JSON.parse(output) as { state: string; plan: { maxBillableGenerationCalls: number; conservativeCostEstimateUsd: number; includesCognitiveCase: boolean }; tests: Array<{ id: string }> };
-  assert.equal(plan.state, 'plan_only');
-  assert.equal(plan.plan.maxBillableGenerationCalls, 12);
-  assert.equal(plan.plan.conservativeCostEstimateUsd, 0.3402);
-  assert.equal(plan.plan.includesCognitiveCase, false);
-  assert.ok(plan.tests.some(item => item.id === 'VTX-001'));
-  assert.ok(plan.tests.some(item => item.id === 'VTX-006'));
-  const denied = spawnSync(process.execPath, ['scripts/vertex-schema-diagnostic.mjs', '--apply'], { encoding: 'utf8', env: { ...process.env, COVIL_VERTEX_DIAGNOSTIC_AUTHORIZED: '' } });
-  assert.notEqual(denied.status, 0);
-  assert.match(denied.stderr, /explicit_operator_authorization_required/);
+test('Vertex diagnostic plan is bounded below the approved cost cap and the API gate requires explicit authorization', async () => {
+  const { buildVertexSchemaDiagnosticPlan, requireVertexDiagnosticAuthorization } = await import('../src/ai/vertex-diagnostic-plan.js');
+  const plan = buildVertexSchemaDiagnosticPlan('gemini-3.8-flash', 'global');
+  assert.equal(plan.maxBillableGenerationCalls, 12);
+  assert.equal(plan.maxInputTokensPerCall, 10_000);
+  assert.equal(plan.maxOutputTokensPerCall, 1024);
+  assert.equal(plan.conservativeCostEstimateUsd, 0.3402);
+  assert.ok(plan.conservativeCostEstimateUsd < plan.hardCostCapUsd);
+  assert.equal(plan.includesCognitiveCase, false);
+  assert.equal(plan.includesSyntheticDataOnly, true);
+  assert.throws(() => requireVertexDiagnosticAuthorization(true, false), /explicit_operator_authorization_required/);
+  assert.doesNotThrow(() => requireVertexDiagnosticAuthorization(true, true));
 });
 
 test('synthetic cognitive runner retains bounded invalid output and reports exact schema fields and constraints', async () => {
