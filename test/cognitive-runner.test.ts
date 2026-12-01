@@ -67,8 +67,8 @@ test('synthetic runner preserves bounded schema-invalid output and detailed erro
   try {
     const checkpointPath = `/tmp/covil-cognitive-checkpoint-${process.pid}.json`;
     const child = spawn(process.execPath, ['scripts/run-cognitive-battery.mjs'], { cwd: root,
-      env: { ...process.env, COVIL_OLLAMA_EXPERIMENTAL: '1', COVIL_OLLAMA_MODEL: 'test-model', COVIL_OLLAMA_URL: `http://127.0.0.1:${address.port}`,
-        COVIL_COGNITIVE_CASE: 'COG-001', COVIL_COGNITIVE_METHOD: 'procedural-staged', COVIL_COGNITIVE_REPORT_PATH: checkpointPath,
+    env: { ...process.env, COVIL_OLLAMA_EXPERIMENTAL: '1', COVIL_OLLAMA_MODEL: 'test-model', COVIL_OLLAMA_URL: `http://127.0.0.1:${address.port}`,
+        COVIL_COGNITIVE_CASE: 'COG-001', COVIL_COGNITIVE_METHOD: 'original', COVIL_COGNITIVE_REPORT_PATH: checkpointPath,
         COVIL_OLLAMA_NUM_CTX: '32768', COVIL_OLLAMA_NUM_THREAD: '2', COVIL_OLLAMA_NUM_GPU: '3',
         COVIL_OLLAMA_NUM_PREDICT: '1024', COVIL_OLLAMA_HEADERS_TIMEOUT_MS: '2000', COVIL_OLLAMA_INACTIVITY_TIMEOUT_MS: '2000', COVIL_OLLAMA_TIMEOUT_MS: '10000' } });
     let stdout = '';
@@ -94,11 +94,125 @@ test('synthetic runner preserves bounded schema-invalid output and detailed erro
     assert.match(result.invalidResponse?.excerpt ?? '', /synthetic output retained/);
     assert.deepEqual([result.inputTokens, result.outputTokens], [823, 919]);
     assert.ok(result.estimatedInputTokens > 0);
-    assert.equal(report.method, 'procedural-staged');
-    assert.match(stderr, /procedimento .*network-access/);
+    assert.equal(report.method, 'original');
     assert.match(stderr, /pergunta sintética 1\/1/);
     assert.equal(capturedChat.includes('mustMention'), false, 'hidden criteria must not enter model input');
     assert.equal(JSON.parse(readFileSync(checkpointPath, 'utf8')).results.length, 1, 'completed synthetic case is checkpointed');
     unlinkSync(checkpointPath);
+  } finally { await new Promise<void>(resolveClose => server.close(() => resolveClose())); }
+});
+
+test('procedural-staged performs sequential schema-limited inferences, validates each transition, and consolidates only referenced observations', async () => {
+  const chatRequests: Array<{ format: Record<string, unknown>; prompt: string; output: Record<string, unknown> }> = [];
+  const server = createServer((request, response) => {
+    if (request.url === '/api/version') { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify({ version: '0.40.19' })); return; }
+    if (request.url === '/api/tags') { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify({ models: [{ name: 'test-model', digest: 'a'.repeat(64) }] })); return; }
+    if (request.url !== '/api/chat') { response.writeHead(404).end(); return; }
+    let body = '';
+    request.setEncoding('utf8'); request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      const payload = JSON.parse(body) as { messages: Array<{ content: string }>; format: Record<string, unknown>; stream: boolean };
+      assert.equal(payload.stream, true);
+      const prompt = payload.messages.at(-1)?.content ?? '';
+      const dataStart = prompt.lastIndexOf('\n{');
+      assert.ok(dataStart >= 0, 'every procedural question carries an explicit structured input envelope');
+      const input = JSON.parse(prompt.slice(dataStart + 1)) as { currentProcedure?: { id: string }; allowedReferences?: { files: string[]; evidence: string[]; findings: string[] }; validatedObservations?: Array<{ id: string; procedureId: string }> };
+      let output: Record<string, unknown>;
+      if (payload.format.$id === 'https://covil.example/schemas/hom004-procedure-stage-v1.json') {
+        const id = input.currentProcedure!.id;
+        const statement = id === 'data-flow' ? 'The localStorage session token is read in one file and sent by HTTP POST in the other; this remains a contextual concern.' : `The ${id} procedure reviewed the supplied synthetic package context; uncertainty remains bounded to cited inputs.`;
+        output = { state: 'addressed', observations: [{ kind: id === 'data-flow' ? 'interpretation' : 'fact', statement,
+          fileRefs: input.allowedReferences!.files, evidenceRefs: input.allowedReferences!.evidence, deterministicFindingRefs: input.allowedReferences!.findings }], uncertainties: [], limitations: [] };
+      } else if (payload.format.$id === 'https://covil.example/schemas/hom004-synthetic-consolidation-v1.json') {
+        const observations = input.validatedObservations ?? [];
+        const dataFlow = observations.filter(item => item.procedureId === 'data-flow').map(item => item.id);
+        output = { findingObservationIds: dataFlow, concernObservationIds: dataFlow, uncertaintyObservationIds: [], ageObservationIds: [], ageRating: 'none', ageDescriptors: [] };
+      } else {
+        throw new Error(`unexpected staged schema ${String(payload.format.$id)}`);
+      }
+      chatRequests.push({ format: payload.format, prompt, output });
+      response.writeHead(200, { 'content-type': 'application/x-ndjson' });
+      response.write(`${JSON.stringify({ model: 'test-model', message: { content: JSON.stringify(output) }, done: false })}\n`);
+      response.end(`${JSON.stringify({ model: 'test-model', message: {}, done: true, prompt_eval_count: 300, eval_count: 120 })}\n`);
+    });
+  });
+  await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  try {
+    const checkpointPath = `/tmp/covil-cognitive-staged-${process.pid}.json`;
+    const child = spawn(process.execPath, ['scripts/run-cognitive-battery.mjs'], { cwd: root, env: { ...process.env,
+      COVIL_OLLAMA_EXPERIMENTAL: '1', COVIL_OLLAMA_MODEL: 'test-model', COVIL_OLLAMA_URL: `http://127.0.0.1:${address.port}`,
+      COVIL_COGNITIVE_CASE: 'COG-001', COVIL_COGNITIVE_METHOD: 'procedural-staged', COVIL_COGNITIVE_REPORT_PATH: checkpointPath,
+      COVIL_OLLAMA_NUM_CTX: '32768', COVIL_OLLAMA_NUM_PREDICT: '1024', COVIL_OLLAMA_HEADERS_TIMEOUT_MS: '2000',
+      COVIL_OLLAMA_INACTIVITY_TIMEOUT_MS: '2000', COVIL_OLLAMA_TIMEOUT_MS: '10000', COVIL_COGNITIVE_TOTAL_TIMEOUT_MS: '30000' } });
+    let stdout = ''; let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; }); child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+    const status = await new Promise<number | null>((resolveExit, rejectExit) => {
+      const timeout = setTimeout(() => child.kill('SIGKILL'), 20_000); child.once('error', rejectExit); child.once('close', code => { clearTimeout(timeout); resolveExit(code); });
+    });
+    assert.equal(status, 0, `${stderr}\n${stdout}`);
+    const report = JSON.parse(stdout) as {
+      method: string;
+      results: Array<{
+        state: string;
+        stageTrace: Array<{ procedureId: string; state: string; transition: string; validatedObservations?: Array<{ id: string }> }>;
+        proceduralCoverage: { mandatoryComplete: boolean };
+        response: { behaviorAssessments: Array<{ state: string; fileRefs: string[] }> };
+      }>;
+      questionHistory: Array<{ caseId: string; state: string }>;
+    };
+    assert.equal(report.method, 'procedural-staged');
+    assert.equal(chatRequests.length, report.results[0]?.stageTrace.length, 'one real request is made for each planned procedure question and consolidation');
+    assert.ok(chatRequests.length > 2, 'procedural investigation requires multiple actual /api/chat inferences');
+    const finalSchema = 'https://covil.example/schemas/hom004-synthetic-consolidation-v1.json';
+    assert.equal(chatRequests.at(-1)?.format.$id, finalSchema, 'last inference is a separate compact consolidation contract');
+    assert.ok(chatRequests.slice(0, -1).every(call => call.format.$id === 'https://covil.example/schemas/hom004-procedure-stage-v1.json'));
+    assert.ok(chatRequests.slice(0, -1).every(call => Buffer.byteLength(JSON.stringify(call.format)) < 2500));
+    const firstPrompt = chatRequests[0]!.prompt;
+    assert.equal(firstPrompt.includes('mustMention'), false, 'hidden acceptance criteria never enter model input');
+    assert.ok(chatRequests.slice(1, -1).some(call => call.prompt.includes('previousValidatedStages') && call.prompt.includes('localStorage')),
+      'later procedure questions receive only earlier validated stage observations');
+    const result = report.results[0]!;
+    assert.equal(result.state, 'screening_match');
+    assert.equal(result.proceduralCoverage.mandatoryComplete, true);
+    assert.equal(result.stageTrace.length, 9, 'COG-001 deterministically selects eight procedures plus consolidation');
+    assert.ok(result.stageTrace.every(stage => stage.transition === 'advance_after_validation' || stage.transition === 'finish_after_validation'));
+    assert.ok(result.response.behaviorAssessments.some(item => item.state === 'concern' && item.fileRefs.includes('file-00001') && item.fileRefs.includes('file-00002')));
+    assert.equal(report.questionHistory.length, result.stageTrace.length, 'each completed question is checkpointed in order');
+    const latestCheckpoint = JSON.parse(readFileSync(checkpointPath, 'utf8')) as { questionHistory: unknown[]; results: unknown[] };
+    assert.equal(latestCheckpoint.questionHistory.length, result.stageTrace.length);
+    assert.equal(latestCheckpoint.results.length, 1);
+    unlinkSync(checkpointPath);
+  } finally { await new Promise<void>(resolveClose => server.close(() => resolveClose())); }
+});
+
+test('procedural-staged rejects invented intermediate references and leaves mandatory coverage incomplete', async () => {
+  const server = createServer((request, response) => {
+    if (request.url === '/api/version') { response.end(JSON.stringify({ version: '0.40.19' })); return; }
+    if (request.url === '/api/tags') { response.end(JSON.stringify({ models: [{ name: 'test-model', digest: 'b'.repeat(64) }] })); return; }
+    if (request.url !== '/api/chat') { response.writeHead(404).end(); return; }
+    let body = ''; request.setEncoding('utf8'); request.on('data', chunk => { body += chunk; }); request.on('end', () => {
+      const payload = JSON.parse(body) as { messages: Array<{ content: string }>; format: Record<string, unknown> };
+      let output: Record<string, unknown>;
+      if (payload.format.$id === 'https://covil.example/schemas/hom004-procedure-stage-v1.json') output = { state: 'addressed', observations: [{ kind: 'interpretation', statement: 'Synthetic observation with a deliberately invented path.', fileRefs: ['file-99999'], evidenceRefs: [], deterministicFindingRefs: [] }], uncertainties: [], limitations: [] };
+      else output = { findingObservationIds: ['invented-observation'], concernObservationIds: ['invented-observation'], uncertaintyObservationIds: [], ageObservationIds: [], ageRating: 'none', ageDescriptors: [] };
+      response.writeHead(200, { 'content-type': 'application/x-ndjson' }); response.write(`${JSON.stringify({ model: 'test-model', message: { content: JSON.stringify(output) }, done: false })}\n`);
+      response.end(`${JSON.stringify({ model: 'test-model', message: {}, done: true, prompt_eval_count: 250, eval_count: 90 })}\n`);
+    });
+  });
+  await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  try {
+    const child = spawn(process.execPath, ['scripts/run-cognitive-battery.mjs'], { cwd: root, env: { ...process.env,
+      COVIL_OLLAMA_EXPERIMENTAL: '1', COVIL_OLLAMA_MODEL: 'test-model', COVIL_OLLAMA_URL: `http://127.0.0.1:${address.port}`,
+      COVIL_COGNITIVE_CASE: 'COG-001', COVIL_COGNITIVE_METHOD: 'procedural-staged', COVIL_OLLAMA_NUM_CTX: '32768',
+      COVIL_OLLAMA_NUM_PREDICT: '1024', COVIL_OLLAMA_HEADERS_TIMEOUT_MS: '2000', COVIL_OLLAMA_INACTIVITY_TIMEOUT_MS: '2000',
+      COVIL_OLLAMA_TIMEOUT_MS: '10000', COVIL_COGNITIVE_TOTAL_TIMEOUT_MS: '30000' } });
+    let stdout = ''; child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+    const status = await new Promise<number | null>((resolveExit, rejectExit) => { const timer = setTimeout(() => child.kill('SIGKILL'), 20000); child.once('error', rejectExit); child.once('close', code => { clearTimeout(timer); resolveExit(code); }); });
+    assert.equal(status, 1, stdout);
+    const report = JSON.parse(stdout) as { results: Array<{ state: string; proceduralCoverage: { mandatoryComplete: boolean }; stageTrace: Array<{ state: string; reason?: string; invalidReferences?: string[] }> }> };
+    assert.equal(report.results[0]?.proceduralCoverage.mandatoryComplete, false);
+    assert.ok(report.results[0]?.stageTrace.some(stage => stage.reason === 'intermediate_reference_invalid' && stage.invalidReferences?.includes('/observations/0/fileRefs:file-99999')));
   } finally { await new Promise<void>(resolveClose => server.close(() => resolveClose())); }
 });

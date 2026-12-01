@@ -104,9 +104,18 @@ export class OllamaProvider implements AiProvider {
   }
 
   async countTokens(contents: Content[], toolsEnabled: boolean, signal: AbortSignal, maxOutputTokens = this.configuration.numPredict): Promise<number> {
+    return this.estimateTokens(contents, structuredOutputSchema(toolsEnabled), signal, maxOutputTokens, toolsEnabled ? [toolSchema()] : undefined);
+  }
+
+  /** Synthetic cognitive runner only: count using the exact intermediate contract sent to Ollama. */
+  async countTokensWithSchema(contents: Content[], schema: Record<string, unknown>, signal: AbortSignal, maxOutputTokens = this.configuration.numPredict): Promise<number> {
+    return this.estimateTokens(contents, schema, signal, maxOutputTokens, undefined);
+  }
+
+  private async estimateTokens(contents: Content[], schema: Record<string, unknown>, signal: AbortSignal, maxOutputTokens: number, tools?: Record<string, unknown>[]): Promise<number> {
     if (signal.aborted) throw new Error('ollama_request_aborted');
     const payload = { model: this.configuration.model, messages: [{ role: 'system', content: loadInstitutionalInstructions().content }, ...ollamaMessages(contents)],
-      stream: true, format: structuredOutputSchema(toolsEnabled), ...(toolsEnabled ? { tools: [toolSchema()] } : {}),
+      stream: true, format: schema, ...(tools ? { tools } : {}),
       options: { num_ctx: this.configuration.numCtx, num_thread: this.configuration.numThread,
         num_predict: Math.min(this.configuration.numPredict, maxOutputTokens), num_gpu: this.configuration.numGpu }, keep_alive: this.configuration.keepAlive };
     // Byte-based estimates are intentionally conservative; the runtime-reported prompt count is checked again after inference.
@@ -117,6 +126,16 @@ export class OllamaProvider implements AiProvider {
   }
 
   async generate(request: AiProviderRequest): Promise<AiProviderResponse> {
+    return this.generateUsingSchema(request, structuredOutputSchema(request.toolsEnabled));
+  }
+
+  /** Synthetic cognitive runner only; production AiProvider calls retain the institutional schema. */
+  async generateWithSchema(request: AiProviderRequest, schema: Record<string, unknown>): Promise<AiProviderResponse> {
+    if (request.toolsEnabled) throw new Error('custom_schema_tool_calls_not_supported');
+    return this.generateUsingSchema(request, schema);
+  }
+
+  private async generateUsingSchema(request: AiProviderRequest, schema: Record<string, unknown>): Promise<AiProviderResponse> {
     await this.prepare(request.signal);
     const controller = new AbortController();
     const startedAt = Date.now();
@@ -141,7 +160,7 @@ export class OllamaProvider implements AiProvider {
       const response = await fetch(`${this.configuration.baseUrl}/api/chat`, { method: 'POST', redirect: 'error', signal: controller.signal,
         headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: this.configuration.model,
           messages: [{ role: 'system', content: loadInstitutionalInstructions().content }, ...ollamaMessages(request.contents)],
-          stream: true, format: structuredOutputSchema(request.toolsEnabled), ...(request.toolsEnabled ? { tools: [toolSchema()] } : {}),
+          stream: true, format: schema, ...(request.toolsEnabled ? { tools: [toolSchema()] } : {}),
           options: { num_ctx: this.configuration.numCtx, num_thread: this.configuration.numThread, num_predict: Math.min(this.configuration.numPredict, request.maxOutputTokens), num_gpu: this.configuration.numGpu },
           ...(this.configuration.think ? { think: true } : {}), keep_alive: this.configuration.keepAlive }) });
       clearTimeout(headersTimer);

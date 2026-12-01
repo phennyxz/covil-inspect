@@ -18,6 +18,13 @@ test('Colab cognitive notebook has three execution cells and stays synthetic-onl
   assert.ok(source.includes('files.download'));
   assert.ok(source.includes('GPU_MODE = "auto"'));
   assert.ok(source.includes('procedural-staged'));
+  assert.ok(source.includes('OLLAMA_INSTALLER_SHA256'));
+  assert.ok(source.includes('17659c2456c9e65a3b11056b76da51774911cb822f47bf44f7f3ecc0c40528a8'));
+  assert.ok(source.includes('OLLAMA_VERSION_PIN'));
+  assert.ok(source.includes('OLLAMA_VERSION.lstrip("v") != OLLAMA_VERSION_PIN.lstrip("v")'));
+  assert.ok(source.includes('nvidia-smi não instalado/disponível'));
+  assert.ok(source.includes('gpuDiagnostics'));
+  assert.equal(source.includes('https://ollama.com/install.sh'), false, 'must not execute the mutable remote install script');
   for (const tag of ['qwen2.5-coder:1.5b', 'qwen3.5:4b', 'qwen2.5-coder:7b', 'qwen3:8b']) assert.ok(source.includes(tag));
   assert.ok(source.includes('COVIL_COGNITIVE_REPORT_PATH'));
   for (const forbidden of ['0.0.0.0', 'ngrok', 'cloudflared', 'localtunnel', 'GOOGLE_APPLICATION_CREDENTIALS', 'OLLAMA_API_KEY']) {

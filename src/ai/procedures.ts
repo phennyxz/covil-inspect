@@ -12,7 +12,7 @@ const checksums = JSON.parse(readFileSync(join(resourceRoot, 'procedures/checksu
 const institutionalInstructions = readFileSync(join(resourceRoot, 'AGENTS.md'), 'utf8');
 const loaded = manifest.procedures.map(item => ({ ...item, content: readFileSync(join(resourceRoot, 'procedures', item.file), 'utf8') }));
 
-export interface ProcedureDecision { id: string; version: string; state: 'selected' | 'omitted'; reason: string; sha256: string; groupId: string | null; }
+export interface ProcedureDecision { id: string; version: string; applicability: 'mandatory' | 'conditional'; state: 'selected' | 'omitted'; reason: string; sha256: string; groupId: string | null; }
 export interface ProcedurePlan { catalogVersion: string; instructionsVersion: string; instructionsSha256: string; instructions: string; procedures: Array<ProcedureDecision & { content?: string }>; groups: Array<{ id: string; procedureIds: string[] }> }
 
 export function loadInstitutionalInstructions(): { version: string; sha256: string; content: string } {
@@ -40,7 +40,7 @@ export function selectProcedures(round: LocalRound): ProcedurePlan {
   const groupId = 'group-001';
   const procedures = loaded.map(item => {
     const include = selected.has(item.id);
-    return { id: item.id, version: item.version, state: include ? 'selected' as const : 'omitted' as const,
+    return { id: item.id, version: item.version, applicability: item.applicability, state: include ? 'selected' as const : 'omitted' as const,
       reason: reasons.get(item.id) ?? (item.id === 'network-access' ? 'no_network_signal_in_available_inputs' : item.id === 'dependency-analysis' ? 'no_dependency_inventory_or_coverage' : 'no_source_code_available'),
       sha256: sha256(item.content), groupId: include ? groupId : null, ...(include ? { content: item.content } : {}) };
   });
