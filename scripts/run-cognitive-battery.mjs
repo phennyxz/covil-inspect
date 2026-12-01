@@ -64,7 +64,7 @@ const questionHistory = [];
 let inProgress = null;
 const checkpointPath = process.env.COVIL_COGNITIVE_REPORT_PATH;
 
-const buildReport = () => ({ schemaVersion: 'covil.hom004.cognitive-report/1.2', criteriaVersion: hidden.criteriaVersion, expectationsIncludedInModelInput: false,
+const buildReport = () => ({ schemaVersion: 'covil.hom004.cognitive-report/1.2', runId: process.env.COVIL_COGNITIVE_RUN_ID ?? null, criteriaVersion: hidden.criteriaVersion, expectationsIncludedInModelInput: false,
   sourceCommit: process.env.COVIL_COGNITIVE_SOURCE_COMMIT ?? null, method, automatedAcceptance: 'not_assessed_by_automated_screen; human_semantic_review_required', provider: providerKind, model, providerIdentity, identityProbeFailure,
   configuration: providerSettings, budget: vertexBudget?.snapshot() ?? null,
   resources: { durationMs: performance.now() - batteryStarted, clientProcessUserCpuMs: (process.resourceUsage().userCPUTime - resourceStart.userCPUTime) / 1000,
