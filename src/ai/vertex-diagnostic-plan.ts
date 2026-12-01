@@ -1,13 +1,13 @@
 export const VERTEX_SCHEMA_DIAGNOSTIC_LIMITS = Object.freeze({
-  maxInputTokensPerCall: 10_000,
-  maxOutputTokensPerCall: 1_024,
-  maxBillableGenerationCalls: 12,
+  maxInputTokensPerCall: 7_000,
+  maxOutputTokensPerCall: 4_096,
+  maxBillableGenerationCalls: 7,
   maxWallMs: 15 * 60_000,
   requestTimeoutMs: 120_000,
   inputUsdPerMillionTokens: 1.5,
   outputUsdPerMillionTokens: 7.5,
   costMargin: 1.25,
-  hardCostCapUsd: 0.35,
+  hardCostCapUsd: 0.37,
 });
 
 export function buildVertexSchemaDiagnosticPlan(model: string, location: string) {
@@ -25,10 +25,12 @@ export function buildVertexSchemaDiagnosticPlan(model: string, location: string)
     maxWallMs: limits.maxWallMs,
     perTestTimeoutMs: limits.requestTimeoutMs,
     standardPriceUsdPerMillion: { input: limits.inputUsdPerMillionTokens, output: limits.outputUsdPerMillionTokens },
-    conservativeCostEstimateUsd: Number(estimate.toFixed(4)),
+    conservativeCostEstimateUsd: Math.ceil(estimate * 10_000) / 10_000,
     hardCostCapUsd: limits.hardCostCapUsd,
-    countTokensCalls: 'up to 12; documented as non-billable',
+    countTokensCalls: 'up to 7; documented as non-billable',
     retryCount: 0,
+    focus: 'VTX-005 progressive schema projection; VTX-006 tool compatibility only after local-schema-valid VTX-005',
+    schemaVariants: ['drop_maxItems_gte_30', 'drop_all_maxItems', 'drop_minItems', 'drop_numeric_bounds', 'drop_enums'],
     includesCognitiveCase: false,
     includesSyntheticDataOnly: true,
   };

@@ -150,11 +150,12 @@ function payloadToResult(payload: Record<string, unknown>, context: BuiltAiConte
     uncertainties: clean.uncertainties as string[], limitations: clean.limitations as string[], ageRating: clean.ageRating as Hom004AnalysisResult['ageRating'] };
 }
 
-function usageOutputTokens(response: AiProviderResponse): number {
+function usageOutputTokens(response: AiProviderResponse): number | undefined {
   if (response.outputTokensUsed !== undefined) return response.outputTokensUsed;
   const usage = response.usage;
-  if (usage) return (usage.candidatesTokenCount ?? 0) + (usage.thoughtsTokenCount ?? 0);
-  return response.text ? Math.ceil(Buffer.byteLength(response.text) / 3) : 0;
+  if (usage?.candidatesTokenCount !== undefined && usage.thoughtsTokenCount !== undefined)
+    return usage.candidatesTokenCount + usage.thoughtsTokenCount;
+  return undefined;
 }
 
 function deterministicCoverage(results: InspectorResult[]): Hom004AnalysisResult['deterministicCoverage'] {
@@ -277,7 +278,8 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
         try {
           const toolsEnabled = budget.snapshot().complementaryAnalyses < config.maxComplementaryAnalyses;
           const tokenCount = await input.provider.countTokens(contents, toolsEnabled, overallSignal, budget.maxOutputTokensPerCall);
-          budget.beginGeneration(tokenCount, overallSignal);
+          const structuredReservation = input.provider.additionalInputTokenReservation?.(toolsEnabled) ?? 0;
+          budget.beginGeneration(tokenCount + structuredReservation, overallSignal);
           response = await input.provider.generate({ contents, signal: overallSignal, maxOutputTokens: budget.maxOutputTokensPerCall,
             toolsEnabled });
         } catch (error) {
@@ -394,9 +396,10 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
     const normalized = payloadToResult(finalPayload, context);
     const reportedProcedureRows = procedureRows(context.procedurePlan, instructionsDelivered, finalPayload);
     const procedureCoverageIncomplete = reportedProcedureRows.some(item => item.instructionState === 'delivered' && item.modelReportedCoverage !== 'addressed');
-    const partial = context.limitations.length > 0 || input.provider.institutionalEligible === false || procedureCoverageIncomplete || records.some(record => record.state === 'refused' || record.state === 'partial' || record.state === 'failed') || input.deterministicRound.results.some(result => result.status !== 'completed');
-    const now = new Date().toISOString();
     const budgetSnapshot = budget.snapshot();
+    const usageMetricsIncomplete = budgetSnapshot.inputUsageState !== 'complete' || budgetSnapshot.outputUsageState !== 'complete';
+    const partial = context.limitations.length > 0 || input.provider.institutionalEligible === false || procedureCoverageIncomplete || usageMetricsIncomplete || records.some(record => record.state === 'refused' || record.state === 'partial' || record.state === 'failed') || input.deterministicRound.results.some(result => result.status !== 'completed');
+    const now = new Date().toISOString();
     const finalResult: Hom004AnalysisResult = { schemaVersion: HOM004_RESULT_SCHEMA_VERSION, inspectionId: input.inspectionId, objectSha256: input.deterministicRound.objectSha256, provider: input.provider.providerId, model: input.provider.modelId ?? config.model,
       modelVersion: modelVersion ?? null, providerVersion: input.provider.providerVersion ?? null, modelDigest: input.provider.modelDigest ?? null,
       promptVersion: HOM004_PROMPT_VERSION, promptSha256: PROMPT_SHA256, policyVersion: HOM004_POLICY_VERSION,
@@ -408,7 +411,8 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
         includedFiles: context.files.filter(file => file.contentIncluded).length, omittedFiles: context.files.filter(file => !file.contentIncluded).length,
         includedBytes: context.includedBytes, omittedBytes: context.omittedBytes, deterministicFindingsIncluded: context.findingsIncluded,
         deterministicFindingsOmitted: context.findingsOmitted, redactedFiles: context.redactedFiles, limitations: context.limitations },
-      ...normalized, limitations: [...normalized.limitations, ...(input.provider.institutionalEligible === false ? ['provider_model_not_cognitively_homologated_experimental_only'] : [])], complementaryAnalyses: records,
+      ...normalized, limitations: [...normalized.limitations, ...(input.provider.institutionalEligible === false ? ['provider_model_not_cognitively_homologated_experimental_only'] : []),
+        ...(usageMetricsIncomplete ? ['provider_usage_metrics_incomplete_or_unavailable'] : [])], complementaryAnalyses: records,
       metrics: { startedAt, completedAt: now, durationMs: budgetSnapshot.elapsedMs, budget: budgetSnapshot } };
     if (!validateResultSchema(finalResult)) return makeBaseResult({ inspectionId: input.inspectionId, objectSha256: input.deterministicRound.objectSha256,
       config, context, procedurePlan, budget, startedAt, failure: 'hom004_result_contract_invalid', deterministicResults, provider: input.provider, instructionsDelivered });

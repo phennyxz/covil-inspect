@@ -8,7 +8,10 @@ export class AiInspectionBudget {
   private generationCalls = 0;
   private retries = 0;
   private inputTokens = 0;
+  private inputTokensConfirmed = 0;
+  private inputUsageReports = 0;
   private outputTokens = 0;
+  private outputUsageReports = 0;
   private lastInputReservation = 0;
   private readonly outputReservations: Array<{ tokens: number; provider: 'vertex-ai' | 'ollama'; outputRate: number }> = [];
   private complementary = 0;
@@ -73,16 +76,22 @@ export class AiInspectionBudget {
     this.retries++;
   }
 
-  recordOutput(tokens: number): void {
+  recordOutput(tokens: number | undefined): void {
     const reservation = this.outputReservations.at(-1);
-    if (reservation === undefined || !Number.isSafeInteger(tokens) || tokens < 0 || tokens > reservation.tokens) throw new Error('gemini_output_token_budget_exhausted');
+    if (reservation === undefined) throw new Error('gemini_output_token_budget_exhausted');
+    // Missing provider usage is unknown, not zero. Keep the worst-case reservation.
+    if (tokens === undefined) return;
+    if (!Number.isSafeInteger(tokens) || tokens < 0 || tokens > reservation.tokens) throw new Error('gemini_output_token_budget_exhausted');
     this.outputReservations.pop();
     this.outputTokens += tokens;
+    this.outputUsageReports++;
     this.providerCosts[reservation.provider].output += tokens * reservation.outputRate / 1_000_000;
   }
 
   reconcileInputUsage(actualTokens: number): void {
     if (!Number.isSafeInteger(actualTokens) || actualTokens < 0) throw new Error('provider_input_usage_invalid');
+    this.inputUsageReports++;
+    this.inputTokensConfirmed += actualTokens;
     if (actualTokens <= this.lastInputReservation) return;
     const additional = actualTokens - this.lastInputReservation;
     this.inputTokens += additional;
@@ -110,11 +119,20 @@ export class AiInspectionBudget {
     ollama: this.providerCosts.ollama.input + this.providerCosts.ollama.output };
     const estimatedCostUsd = estimatedCostByProvider['vertex-ai'] + estimatedCostByProvider.ollama;
     return { elapsedMs: performance.now() - this.startedAt, countTokenRequests: this.countRequests, generationCalls: this.generationCalls, retryAttempts: this.retries,
-      inputTokens: this.inputTokens, outputTokens: this.outputTokens, complementaryAnalyses: this.complementary, maxWallMs: this.limits.maxWallMs,
+      inputTokens: this.inputTokens, inputTokensConfirmed: this.inputTokensConfirmed,
+      inputUsageState: this.usageState(this.inputUsageReports), outputTokens: this.outputTokens,
+      outputUsageState: this.usageState(this.outputUsageReports), complementaryAnalyses: this.complementary, maxWallMs: this.limits.maxWallMs,
       maxInputTokens: this.limits.maxInputTokens, maxOutputTokensPerCall: this.limits.maxOutputTokens, maxTotalOutputTokens: this.limits.maxTotalOutputTokens,
       maxGenerationCalls: this.limits.maxGenerationCalls,
       maxComplementaryAnalyses: this.limits.maxComplementaryAnalyses, estimatedCostUsd, estimatedCostByProvider, maxEstimatedCostUsd: this.limits.maxEstimatedCostUsd,
       inputUsdPerMillionTokens: this.activeInputUsdPerMillion, outputUsdPerMillionTokens: this.activeOutputUsdPerMillion } satisfies AiBudgetSnapshot;
+  }
+
+  private usageState(reports: number): 'not_started' | 'complete' | 'partial' | 'unavailable' {
+    if (this.generationCalls === 0) return 'not_started';
+    if (reports === this.generationCalls) return 'complete';
+    if (reports > 0) return 'partial';
+    return 'unavailable';
   }
 }
 

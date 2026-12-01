@@ -47,6 +47,17 @@ export class VertexGeminiProvider implements AiProvider {
       apiVersion: 'v1', httpOptions: { timeout: this.configuration.requestTimeoutMs, retryOptions: { attempts: 1 } } });
   }
 
+  additionalInputTokenReservation(toolsEnabled: boolean): number {
+    const structuredPayload = {
+      responseMimeType: 'application/json', responseJsonSchema: projectVertexResponseSchema(outputSchema),
+      ...(toolsEnabled ? { tools: [registeredTool()], toolConfig: { functionCallingConfig: { mode: FunctionCallingConfigMode.AUTO } } } : {}),
+    };
+    // countTokens has materially under-reported structured payloads in observed
+    // Vertex runs. One token per UTF-8 byte is a conservative reservation heuristic,
+    // not a provider guarantee; actual promptTokenCount is reconciled after generation.
+    return Buffer.byteLength(JSON.stringify(structuredPayload), 'utf8');
+  }
+
   async countTokens(contents: Content[], toolsEnabled: boolean, signal: AbortSignal): Promise<number> {
     const response = await this.client.models.countTokens({ model: this.configuration.model, contents,
       config: { systemInstruction: INSTITUTIONAL_INSTRUCTIONS, abortSignal: signal,
@@ -64,7 +75,9 @@ export class VertexGeminiProvider implements AiProvider {
       ...(response.modelVersion === undefined ? {} : { modelVersion: response.modelVersion }), ...(response.usageMetadata === undefined ? {} : { usage: response.usageMetadata }),
       ...(candidate?.content === undefined ? {} : { candidateContent: candidate.content }),
       ...(response.usageMetadata?.promptTokenCount === undefined ? {} : { inputTokensUsed: response.usageMetadata.promptTokenCount }),
-      ...(response.usageMetadata?.candidatesTokenCount === undefined ? {} : { outputTokensUsed: response.usageMetadata.candidatesTokenCount + (response.usageMetadata.thoughtsTokenCount ?? 0) }),
+      ...(response.usageMetadata?.candidatesTokenCount === undefined || response.usageMetadata?.thoughtsTokenCount === undefined ? {} : {
+        outputTokensUsed: response.usageMetadata.candidatesTokenCount + response.usageMetadata.thoughtsTokenCount,
+      }),
       providerVersion: this.providerVersion };
   }
 }

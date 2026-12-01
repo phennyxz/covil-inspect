@@ -383,6 +383,12 @@ test('budget uses selected model pricing, enforces cost and accepts zero retries
   const localCost = new GeminiInspectionBudget({ ...model, requestTimeoutMs: 120_000, maxWallMs: 120_000, maxInputTokens: 10_000, maxOutputTokens: 256, maxTotalOutputTokens: 256, maxEstimatedCostUsd: 0.01 });
   localCost.useProvider('ollama'); localCost.beginGeneration(100); localCost.recordOutput(256);
   assert.equal(localCost.snapshot().estimatedCostByProvider.ollama, 0, 'local inference consumes the shared token/time budget without a fictitious hosted-provider charge');
+  const unknownUsage = new GeminiInspectionBudget({ ...model, requestTimeoutMs: 120_000, maxWallMs: 120_000, maxInputTokens: 10_000, maxOutputTokens: 256, maxTotalOutputTokens: 256, maxEstimatedCostUsd: 0.01 });
+  unknownUsage.beginGeneration(100); unknownUsage.reconcileInputUsage(90); unknownUsage.recordOutput(undefined);
+  assert.deepEqual({ inputState: unknownUsage.snapshot().inputUsageState, outputState: unknownUsage.snapshot().outputUsageState,
+    inputConfirmed: unknownUsage.snapshot().inputTokensConfirmed, outputConfirmed: unknownUsage.snapshot().outputTokens },
+  { inputState: 'complete', outputState: 'unavailable', inputConfirmed: 90, outputConfirmed: 0 });
+  assert.ok(unknownUsage.snapshot().estimatedCostUsd > 0, 'unknown output retains its maximum reservation instead of treating it as zero');
 });
 
 test('Gemini 3.8 Flash cost budget uses the conservative post-promotion standard rates', () => {

@@ -3,7 +3,7 @@ import type { Content, FunctionCall, GenerateContentResponseUsageMetadata } from
 import type { InspectorId, InspectorResult } from '../deterministic/contracts.js';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
-export const HOM004_RESULT_SCHEMA_VERSION = 'covil.hom004.analysis/1.2';
+export const HOM004_RESULT_SCHEMA_VERSION = 'covil.hom004.analysis/1.3';
 export const HOM004_POLICY_VERSION = 'covil-inspection-policy/1.0';
 export const HOM004_PROMPT_VERSION = 'covil-hom004-contextual-inspector/1.2';
 
@@ -56,7 +56,10 @@ export interface AiBudgetSnapshot {
   generationCalls: number;
   retryAttempts: number;
   inputTokens: number;
+  inputTokensConfirmed: number;
+  inputUsageState: 'not_started' | 'complete' | 'partial' | 'unavailable';
   outputTokens: number;
+  outputUsageState: 'not_started' | 'complete' | 'partial' | 'unavailable';
   complementaryAnalyses: number;
   maxWallMs: number;
   maxInputTokens: number;
@@ -106,6 +109,8 @@ export interface AiProvider {
   readonly providerVersion?: string | undefined;
   readonly modelDigest?: string | undefined;
   prepare?(signal: AbortSignal): Promise<void>;
+  /** Conservative allowance for structured-output/tool payload not reliably represented by countTokens. */
+  additionalInputTokenReservation?(toolsEnabled: boolean): number;
   countTokens(contents: Content[], toolsEnabled: boolean, signal: AbortSignal, maxOutputTokens?: number): Promise<number>;
   generate(request: AiProviderRequest): Promise<AiProviderResponse>;
 }

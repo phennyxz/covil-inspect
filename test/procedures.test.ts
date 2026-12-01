@@ -75,6 +75,12 @@ test('Gemini 3.8 Flash Vertex request keeps structured output and native tools w
   assert.equal(JSON.stringify(toolSchema).includes('minLength'), false);
   assert.equal('candidateCount' in config, false);
   assert.equal('temperature' in config, false);
+  const { VertexGeminiProvider } = await import('../src/ai/vertex-provider.js');
+  const provider = new VertexGeminiProvider({ project: 'covil-test-project', location: 'global', model: 'gemini-3.8-flash' });
+  const schemaAllowance = provider.additionalInputTokenReservation?.(false) ?? 0;
+  const toolAllowance = provider.additionalInputTokenReservation?.(true) ?? 0;
+  assert.ok(schemaAllowance > 1_000, 'structured schema reserves a conservative byte-based allowance');
+  assert.ok(toolAllowance > schemaAllowance, 'tool declaration increases the structured payload allowance');
 });
 
 test('Vertex schema projection only changes outbound schemas; the original institutional validator retains omitted constraints', async () => {
@@ -92,6 +98,24 @@ test('Vertex schema projection only changes outbound schemas; the original insti
   assert.equal(isValidHom004Payload(valid), true);
   assert.equal(isValidHom004Payload({ ...valid, summary: '' }), false);
   assert.equal(isValidHom004Payload({ ...valid, extra: 'forbidden by institutional contract' }), false);
+});
+
+test('Vertex diagnostic variants remove only the selected constraint dimension while institutional schema remains intact', async () => {
+  const { projectVertexResponseSchemaVariant } = await import('../src/ai/vertex-schema.js');
+  const institutional = (await import('../src/schemas/ai-analysis.schema.json', { with: { type: 'json' } })).default;
+  const highBounds = projectVertexResponseSchemaVariant(institutional, { removeLargeArrayMaxima: true });
+  const allBounds = projectVertexResponseSchemaVariant(institutional, { removeAllArrayMaxima: true });
+  const json = JSON.stringify(highBounds);
+  const highValues = [...JSON.stringify(institutional).matchAll(/"maxItems":(\d+)/g)].map(match => Number(match[1]));
+  assert.ok(highValues.includes(10));
+  assert.ok(highValues.includes(100));
+  assert.match(json, /"maxItems":10/);
+  assert.doesNotMatch(json, /"maxItems":(?:30|100)/);
+  assert.doesNotMatch(JSON.stringify(allBounds), /"maxItems"/);
+  assert.match(JSON.stringify(highBounds), /"enum"/);
+  assert.match(JSON.stringify(highBounds), /"minimum"/);
+  assert.match(JSON.stringify(highBounds), /"required"/);
+  assert.match(JSON.stringify(institutional), /"maxItems":100/);
 });
 
 test('Vertex SDK serializes the projected provider schemas to the v1 request while local institutional schema stays unchanged', async () => {
@@ -125,10 +149,10 @@ test('Vertex SDK serializes the projected provider schemas to the v1 request whi
 test('Vertex diagnostic plan is bounded below the approved cost cap and the API gate requires explicit authorization', async () => {
   const { buildVertexSchemaDiagnosticPlan, requireVertexDiagnosticAuthorization } = await import('../src/ai/vertex-diagnostic-plan.js');
   const plan = buildVertexSchemaDiagnosticPlan('gemini-3.8-flash', 'global');
-  assert.equal(plan.maxBillableGenerationCalls, 12);
-  assert.equal(plan.maxInputTokensPerCall, 10_000);
-  assert.equal(plan.maxOutputTokensPerCall, 1024);
-  assert.equal(plan.conservativeCostEstimateUsd, 0.3402);
+  assert.equal(plan.maxBillableGenerationCalls, 7);
+  assert.equal(plan.maxInputTokensPerCall, 7_000);
+  assert.equal(plan.maxOutputTokensPerCall, 4_096);
+  assert.equal(plan.conservativeCostEstimateUsd, 0.3607);
   assert.ok(plan.conservativeCostEstimateUsd < plan.hardCostCapUsd);
   assert.equal(plan.includesCognitiveCase, false);
   assert.equal(plan.includesSyntheticDataOnly, true);

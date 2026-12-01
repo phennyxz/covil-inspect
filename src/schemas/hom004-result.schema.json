@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://covil.local/schemas/hom004-result-1.2.json",
+  "$id": "https://covil.local/schemas/hom004-result-1.3.json",
   "title": "COVIL Inspect HOM-004 contextual analysis result",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "inspectionId", "objectSha256", "provider", "model", "modelVersion", "providerVersion", "modelDigest", "promptVersion", "promptSha256", "policyVersion", "policySha256", "configurationSha256", "state", "contextualAnalysisCompleted", "deterministicCoverage", "institutionalSufficiency", "failure", "summary", "deterministicResults", "context", "findings", "behaviorAssessments", "uncertainties", "limitations", "ageRating", "complementaryAnalyses", "metrics"],
   "properties": {
-    "schemaVersion": { "const": "covil.hom004.analysis/1.2" },
+    "schemaVersion": { "const": "covil.hom004.analysis/1.3" },
     "inspectionId": { "type": "string", "minLength": 1, "maxLength": 128 },
     "objectSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "provider": { "enum": ["vertex-ai", "ollama"] },
@@ -73,9 +73,10 @@
     } } },
     "metrics": { "type": "object", "additionalProperties": false, "required": ["startedAt", "completedAt", "durationMs", "budget"], "properties": {
       "startedAt": { "type": "string", "format": "date-time" }, "completedAt": { "type": "string", "format": "date-time" }, "durationMs": { "type": "number", "minimum": 0 },
-      "budget": { "type": "object", "additionalProperties": false, "required": ["elapsedMs", "countTokenRequests", "generationCalls", "retryAttempts", "inputTokens", "outputTokens", "complementaryAnalyses", "maxWallMs", "maxInputTokens", "maxOutputTokensPerCall", "maxTotalOutputTokens", "maxGenerationCalls", "maxComplementaryAnalyses", "estimatedCostUsd", "estimatedCostByProvider", "maxEstimatedCostUsd", "inputUsdPerMillionTokens", "outputUsdPerMillionTokens"], "properties": {
+      "budget": { "type": "object", "additionalProperties": false, "required": ["elapsedMs", "countTokenRequests", "generationCalls", "retryAttempts", "inputTokens", "inputTokensConfirmed", "inputUsageState", "outputTokens", "outputUsageState", "complementaryAnalyses", "maxWallMs", "maxInputTokens", "maxOutputTokensPerCall", "maxTotalOutputTokens", "maxGenerationCalls", "maxComplementaryAnalyses", "estimatedCostUsd", "estimatedCostByProvider", "maxEstimatedCostUsd", "inputUsdPerMillionTokens", "outputUsdPerMillionTokens"], "properties": {
         "elapsedMs": { "type": "number", "minimum": 0 }, "countTokenRequests": { "type": "integer", "minimum": 0 }, "generationCalls": { "type": "integer", "minimum": 0 }, "retryAttempts": { "type": "integer", "minimum": 0 },
-        "inputTokens": { "type": "integer", "minimum": 0 }, "outputTokens": { "type": "integer", "minimum": 0 }, "complementaryAnalyses": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "inputTokens": { "type": "integer", "minimum": 0 }, "inputTokensConfirmed": { "type": "integer", "minimum": 0 }, "inputUsageState": { "type": "string", "enum": ["not_started", "complete", "partial", "unavailable"] },
+        "outputTokens": { "type": "integer", "minimum": 0 }, "outputUsageState": { "type": "string", "enum": ["not_started", "complete", "partial", "unavailable"] }, "complementaryAnalyses": { "type": "integer", "minimum": 0, "maximum": 3 },
         "maxWallMs": { "type": "integer", "minimum": 1 }, "maxInputTokens": { "type": "integer", "minimum": 1 }, "maxOutputTokensPerCall": { "type": "integer", "minimum": 256 }, "maxTotalOutputTokens": { "type": "integer", "minimum": 256 },
         "maxGenerationCalls": { "type": "integer", "minimum": 1 }, "maxComplementaryAnalyses": { "type": "integer", "minimum": 0, "maximum": 3 },
         "estimatedCostUsd": { "type": "number", "minimum": 0 }, "estimatedCostByProvider": { "type": "object", "additionalProperties": false, "required": ["vertex-ai", "ollama"], "properties": { "vertex-ai": { "type": "number", "minimum": 0 }, "ollama": { "type": "number", "minimum": 0 } } }, "maxEstimatedCostUsd": { "type": "number", "minimum": 0 },
