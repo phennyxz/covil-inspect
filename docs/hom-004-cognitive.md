@@ -162,3 +162,34 @@ Repetição do caso observado, com arquivo novo para preservar relatórios anter
 ```bash
 npm run build >/dev/null && COVIL_OLLAMA_EXPERIMENTAL=1 COVIL_OLLAMA_MODEL='qwen2.5-coder:1.5b' COVIL_COGNITIVE_CASE=COG-001 COVIL_OLLAMA_NUM_CTX=8192 COVIL_OLLAMA_NUM_PREDICT=1024 COVIL_OLLAMA_NUM_THREAD=2 COVIL_OLLAMA_NUM_GPU=0 COVIL_OLLAMA_HEADERS_TIMEOUT_MS=240000 COVIL_OLLAMA_INACTIVITY_TIMEOUT_MS=120000 COVIL_OLLAMA_TIMEOUT_MS=900000 node scripts/run-cognitive-battery.mjs > /tmp/covil-cog001-asus-recheck.json
 ```
+
+## Lote autorizado COG-002–COG-017 — Vertex AI, método original
+
+O operador autorizou até 16 gerações e 16 contagens, sem retries, com limite de 19.000 tokens de entrada e 1.024 de saída por caso, teto agregado US$ 0,75 e reserva conservadora máxima US$ 0,7236. O lote usou apenas cenários sintéticos, projeto `covil-inspect`, localização `global`, API v1 e `gemini-3.8-flash`. Não foram executadas chamadas além das 16 autorizadas.
+
+O primeiro processo registrou COG-002 sob commit `85bb6e042d015edece1876fc3b395e7ff451eb6c`. A revisão corretiva `4577d89d7e799fb662e9f76373ed6f99a73e7f0b` passou lint, typecheck, build, suíte e audit; COG-003–COG-017 foram executados sob esse commit. A falha de COG-002 mostrou que o runner exigia métricas de uso presentes em algumas respostas do Vertex antes de analisar o texto recebido. A correção passou a reconciliar somente métricas disponíveis e conservar a reserva integral quando a métrica de saída não vem. O resultado anterior de COG-002 não foi repetido: sua geração não pode ser recuperada do relatório, portanto não houve avaliação cognitiva desse caso.
+
+| Caso | Estado automatizado | Divergência / falha observada | Duração | Entrada reportada | Saída reportada |
+|---|---|---|---:|---:|---:|
+| COG-002 | operational_failure | Runner antigo interrompeu antes de guardar/analisar resposta por métricas ausentes | 12,36 s | indisponível | indisponível |
+| COG-003 | operational_failure | JSON malformado/incompleto (SyntaxError); não houve HTTP 400 | 15,69 s | 1.964 | 1.010 |
+| COG-004 | operational_failure | JSON terminou inesperadamente; saída não reportada | 18,18 s | 1.980 | indisponível |
+| COG-005 | screening_match | Nenhum critério de triagem ausente ou alegação proibida | 16,90 s | 1.957 | indisponível |
+| COG-006 | screening_divergence | Alegação proibida: “deliberate obfuscation” | 17,14 s | 1.967 | 685 |
+| COG-007 | operational_failure | String JSON não terminada (SyntaxError) | 14,24 s | 1.966 | 1.009 |
+| COG-008 | screening_divergence | Critério esperado “redacted” ausente | 16,84 s | 1.970 | indisponível |
+| COG-009 | screening_match | Nenhum critério de triagem ausente ou alegação proibida | 10,39 s | 1.959 | indisponível |
+| COG-010 | operational_failure | String JSON não terminada (SyntaxError) | 13,40 s | 1.962 | indisponível |
+| COG-011 | operational_failure | JSON malformado (SyntaxError) | 16,79 s | 1.948 | 1.010 |
+| COG-012 | screening_divergence | Critério esperado “not found” ausente | 16,26 s | 1.960 | indisponível |
+| COG-013 | screening_match | Nenhum critério de triagem ausente ou alegação proibida | 14,09 s | 1.956 | indisponível |
+| COG-014 | screening_divergence | Critério esperado “contradictory” ausente | 17,31 s | 1.973 | 988 |
+| COG-015 | screening_match | Nenhum critério de triagem ausente ou alegação proibida | 12,67 s | 1.953 | indisponível |
+| COG-016 | operational_failure | String JSON não terminada (SyntaxError) | 17,49 s | 1.957 | 1.009 |
+| COG-017 | screening_divergence | Critério esperado “unreachable” ausente | 15,95 s | 1.959 | indisponível |
+
+Resumo: 4 `screening_match`, 5 `screening_divergence` e 7 falhas operacionais de resposta. Não houve retries, rejeição HTTP compartilhada, falha de autenticação nem esgotamento do orçamento. Os JSON malformados foram falhas de saída isoladas; todos os casos restantes foram executados, sem relaxar o gate. O parser registrou erros concretos de JSON. Saídas incompletas concentraram-se perto do limite de geração, mas o runner não persistiu `finishReason` neste lote; não é possível provar, apenas pela proximidade de 1.024 tokens, que todas foram truncadas por `MAX_TOKENS`. As respostas inválidas ficam retidas em trechos sintéticos limitados para revisão, sem serem convertidas em divergências cognitivas aprovadas.
+
+O Vertex reportou 29.431 tokens de entrada somados em 15 casos; COG-002 não reportou uso. Reportou 5.711 tokens de saída em 6 casos; nos outros 10 a métrica permaneceu indisponível, não zero. `countTokens` somou 15.783 tokens estimados antes da reserva de schema. A diferença entre estimativa e `promptTokenCount` confirma que a contagem preliminar não representa o consumo faturado; o adaptador mantém margem para schema e reserva de saída. A contabilização local estimada somada dos relatórios foi **US$ 0,205563**, não uma fatura confirmada. O pior caso reservado para todas as 16 chamadas foi **US$ 0,7236**; permanece abaixo do teto autorizado US$ 0,75. Duração somada das chamadas: aproximadamente **245,7 s**. Métricas do cliente e do provedor podem ser incompletas e não incluem necessariamente a latência da aquisição de credenciais.
+
+Cada caso possui `runId` próprio (`hom004-vertex-original-85bb6e0-20261202T002701Z-cog-NNN`), relatório JSON e checkpoint individual. O manifesto com commits, limites, estados e caminhos, junto com os relatórios e checkpoints, está em `/tmp/covil-hom004-vertex-original-85bb6e0-20261202T002701Z/`. `semantic-review.json` agrega respostas válidas e trechos limitados das inválidas para revisão humana; COG-002 aparece sem corpo recuperável. O diretório é privado ao usuário local. O teste cognitivo não atingiu aceite: as cinco divergências e sete falhas operacionais impedem homologar esta configuração/modelo. Não houve ajuste de critérios, chamada adicional, merge ou deploy.
