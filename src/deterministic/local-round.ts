@@ -30,7 +30,8 @@ export interface LocalRound {
   runAdditionalInspector(inspector: InspectorId, paths: readonly string[]): Promise<InspectorResult>;
 }
 
-export interface LocalRoundOptions { yaraRules?: YaraRules; externalTools?: ExternalToolConfig; onlyInspector?: InspectorId; onlyPaths?: readonly string[]; budget?: InspectionBudget; evidenceStore?: EvidenceStore }
+export type InspectorObservation = { inspector: InspectorId; state: 'started' } | { inspector: InspectorId; state: 'completed'; result: InspectorResult };
+export interface LocalRoundOptions { yaraRules?: YaraRules; externalTools?: ExternalToolConfig; onlyInspector?: InspectorId; onlyPaths?: readonly string[]; budget?: InspectionBudget; evidenceStore?: EvidenceStore; onInspectorObservation?: (event: InspectorObservation) => void }
 
 /** Runs the fixed deterministic HOM-003 sequence on validated, privately materialized input. */
 export async function analyzeReadyObject(result: IngestionResult, quarantineDirectory: string, signal?: AbortSignal, options: LocalRoundOptions = {}): Promise<LocalRound> {
@@ -54,24 +55,40 @@ export async function analyzeReadyObject(result: IngestionResult, quarantineDire
   const external = selected === 'covil-ast' || selected === 'text' ? [] : await withMaterializedFiles(selectedFiles, async directory => {
     const paths = new Set(selectedFiles.keys());
     const inspectors: InspectorResult[] = [];
-    if (!selected || selected === 'clamav') inspectors.push(await inspectClamAv(directory, paths, result.receipt.sha256, evidenceStore, activeSignal, budget, externalTools.clamav));
-    if (!selected || selected === 'yara') inspectors.push(await inspectYara(directory, paths, result.receipt.sha256, evidenceStore, options.yaraRules, activeSignal, budget));
-    if (!selected || selected === 'osv-scanner') inspectors.push(await inspectOsvScanner(directory, paths, result.receipt.sha256, evidenceStore, externalTools, activeSignal, budget));
-    if (!selected || selected === 'gitleaks') inspectors.push(await inspectGitleaks(directory, paths, result.receipt.sha256, evidenceStore, externalTools, activeSignal, budget));
-    if (!selected || selected === 'retirejs') inspectors.push(await inspectRetireJs(directory, paths, result.receipt.sha256, evidenceStore, externalTools, activeSignal, budget));
-    if (!selected || selected === 'semgrep') inspectors.push(await inspectSemgrep(directory, paths, result.receipt.sha256, evidenceStore, externalTools, activeSignal, budget));
+    const runExternal = async (inspector: InspectorId, run: () => Promise<InspectorResult>) => {
+      options.onInspectorObservation?.({ inspector, state: 'started' });
+      const inspected = await run();
+      inspectors.push(inspected);
+      options.onInspectorObservation?.({ inspector, state: 'completed', result: inspected });
+    };
+    if (!selected || selected === 'clamav') await runExternal('clamav', () => inspectClamAv(directory, paths, result.receipt.sha256, evidenceStore, activeSignal, budget, externalTools.clamav));
+    if (!selected || selected === 'yara') await runExternal('yara', () => inspectYara(directory, paths, result.receipt.sha256, evidenceStore, options.yaraRules, activeSignal, budget));
+    if (!selected || selected === 'osv-scanner') await runExternal('osv-scanner', () => inspectOsvScanner(directory, paths, result.receipt.sha256, evidenceStore, externalTools, activeSignal, budget));
+    if (!selected || selected === 'gitleaks') await runExternal('gitleaks', () => inspectGitleaks(directory, paths, result.receipt.sha256, evidenceStore, externalTools, activeSignal, budget));
+    if (!selected || selected === 'retirejs') await runExternal('retirejs', () => inspectRetireJs(directory, paths, result.receipt.sha256, evidenceStore, externalTools, activeSignal, budget));
+    if (!selected || selected === 'semgrep') await runExternal('semgrep', () => inspectSemgrep(directory, paths, result.receipt.sha256, evidenceStore, externalTools, activeSignal, budget));
     return inspectors;
   }, budget);
+  const observedAt = new Date().toISOString();
+  const results: InspectorResult[] = [...external];
+  if (!selected || selected === 'covil-ast') options.onInspectorObservation?.({ inspector: 'covil-ast', state: 'started' });
   const startedAst = performance.now();
   const capabilityAnalysis = analyzeCapabilities(selectedFiles, declared);
   const astDuration = performance.now() - startedAst;
+  if (!selected || selected === 'covil-ast') {
+    const inspected: InspectorResult = { inspector: 'covil-ast', version: `1.1.0;typescript=${ts.version};parse5=8.1.1`, status: 'partial', inputSha256: result.receipt.sha256, configurationSha256: LOCAL_CONFIG_SHA256, rulesSha256: AST_RULES_SHA256, observedAt, durationMs: astDuration, findings: capabilityAnalysis.findings, coverage: { ...capabilityAnalysis.coverage, basis: 'submitted-files' }, limitations: capabilityAnalysis.limitations, evidence: [] };
+    results.push(inspected);
+    options.onInspectorObservation?.({ inspector: 'covil-ast', state: 'completed', result: inspected });
+  }
+  if (!selected || selected === 'text') options.onInspectorObservation?.({ inspector: 'text', state: 'started' });
   const startedText = performance.now();
   const textAnalysis = analyzeText(selectedFiles);
   const textDuration = performance.now() - startedText;
-  const observedAt = new Date().toISOString();
-  const results: InspectorResult[] = [...external];
-  if (!selected || selected === 'covil-ast') results.push({ inspector: 'covil-ast', version: `1.1.0;typescript=${ts.version};parse5=8.1.1`, status: 'partial', inputSha256: result.receipt.sha256, configurationSha256: LOCAL_CONFIG_SHA256, rulesSha256: AST_RULES_SHA256, observedAt, durationMs: astDuration, findings: capabilityAnalysis.findings, coverage: { ...capabilityAnalysis.coverage, basis: 'submitted-files' }, limitations: capabilityAnalysis.limitations, evidence: [] });
-  if (!selected || selected === 'text') results.push({ inspector: 'text', version: TEXT_DICTIONARY_VERSION, status: 'partial', inputSha256: result.receipt.sha256, configurationSha256: LOCAL_CONFIG_SHA256, rulesSha256: TEXT_RULES_SHA256, observedAt, durationMs: textDuration, findings: textAnalysis.findings, coverage: { ...textAnalysis.coverage, basis: 'submitted-files' }, limitations: textAnalysis.limitations, evidence: [] });
+  if (!selected || selected === 'text') {
+    const inspected: InspectorResult = { inspector: 'text', version: TEXT_DICTIONARY_VERSION, status: 'partial', inputSha256: result.receipt.sha256, configurationSha256: LOCAL_CONFIG_SHA256, rulesSha256: TEXT_RULES_SHA256, observedAt, durationMs: textDuration, findings: textAnalysis.findings, coverage: { ...textAnalysis.coverage, basis: 'submitted-files' }, limitations: textAnalysis.limitations, evidence: [] };
+    results.push(inspected);
+    options.onInspectorObservation?.({ inspector: 'text', state: 'completed', result: inspected });
+  }
   const runAdditionalInspector = async (inspector: InspectorId, paths: readonly string[]): Promise<InspectorResult> => {
     const definition = INSPECTORS.find(item => item.id === inspector);
     if (!definition?.additionalAnalysis || paths.length < 1 || paths.length > 12 || new Set(paths).size !== paths.length || paths.some(path => !files.has(path))) throw new Error('additional_analysis_not_authorized');

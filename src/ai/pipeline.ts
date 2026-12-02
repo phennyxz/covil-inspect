@@ -1,5 +1,5 @@
 import type { IngestionResult } from '../ingest.js';
-import { analyzeReadyObject, type LocalRound, type LocalRoundOptions } from '../deterministic/local-round.js';
+import { analyzeReadyObject, type InspectorObservation, type LocalRound, type LocalRoundOptions } from '../deterministic/local-round.js';
 import { InspectionBudget } from '../deterministic/budget.js';
 import type { AiProvider, GeminiConfiguration, Hom004AnalysisResult } from './contracts.js';
 import { DEFAULT_GEMINI_MODEL, validateGeminiConfiguration } from './contracts.js';
@@ -25,6 +25,9 @@ export interface Hom004PipelineInput {
   configuration: GeminiConfiguration;
   deterministicOptions?: LocalRoundOptions;
   signal?: AbortSignal;
+  /** Optional, non-authoritative progress hook for checkpointing an operator-visible run report. */
+  onStageObservation?: (event: { stage: 'hom003_started' | 'hom003_completed' | 'hom003_failed' | 'hom004_started' | 'hom004_completed'; failure?: string; deterministicRound?: LocalRound; contextualAnalysis?: Hom004AnalysisResult }) => void;
+  onInspectorObservation?: (event: InspectorObservation) => void;
 }
 
 /** Fixed local HOM-002-ready -> HOM-003 -> Gemini order. It does not calculate a final verdict. */
@@ -35,14 +38,20 @@ export async function runHom004Pipeline(input: Hom004PipelineInput): Promise<Hom
   const aiBudget = new AiInspectionBudget(config);
   const overallSignal = AbortSignal.any([...(input.signal ? [input.signal] : []), aiBudget.deadlineSignal]);
   let deterministicRound: LocalRound;
+  input.onStageObservation?.({ stage: 'hom003_started' });
   try {
     deterministicRound = await analyzeReadyObject(input.ingestion, input.quarantineDirectory, overallSignal, {
       ...input.deterministicOptions,
+      ...(input.onInspectorObservation ? { onInspectorObservation: input.onInspectorObservation } : {}),
       budget: new InspectionBudget({ wallMs: Math.min(600_000, config.maxWallMs), configReadBytes: 2 * 1024 * 1024 * 1024, processes: 16, configEntries: 20_000 }),
     });
-  } catch {
+  } catch (error) {
+    const safeFailure = error instanceof Error && /^[a-z][a-z0-9_]{2,80}$/.test(error.message) ? error.message : 'hom003_deterministic_inspection_failed';
+    input.onStageObservation?.({ stage: 'hom003_failed', failure: safeFailure });
     return { state: 'failed', objectSha256: input.ingestion.receipt.sha256, deterministicRound: null, contextualAnalysis: null, failure: 'hom003_deterministic_inspection_failed', providerAttempts: [] };
   }
+  input.onStageObservation?.({ stage: 'hom003_completed', deterministicRound });
+  input.onStageObservation?.({ stage: 'hom004_started' });
   let contextualAnalysis = await inspectWithGemini({ inspectionId: input.inspectionId, ingestion: input.ingestion, deterministicRound,
     provider: input.provider, configuration: config, budget: aiBudget, startedAt, signal: overallSignal });
   const providerAttempts: Hom004PipelineResult['providerAttempts'] = [{ provider: input.provider.providerId, model: input.provider.modelId ?? config.model, state: contextualAnalysis.state, failure: contextualAnalysis.failure }];
@@ -57,7 +66,9 @@ export async function runHom004Pipeline(input: Hom004PipelineInput): Promise<Hom
     const primaryFailure = contextualAnalysis.failure;
     if (!fallbackProvider) {
       if (fallbackConfigurationMissing) providerAttempts.push({ provider: 'ollama', model: 'unconfigured', state: 'failed', failure: 'ollama_fallback_configuration_missing' });
-      return { state: contextualAnalysis.state, objectSha256: deterministicRound.objectSha256, deterministicRound, contextualAnalysis, failure: contextualAnalysis.failure, providerAttempts };
+      const result = { state: contextualAnalysis.state, objectSha256: deterministicRound.objectSha256, deterministicRound, contextualAnalysis, failure: contextualAnalysis.failure, providerAttempts } as const;
+      input.onStageObservation?.({ stage: 'hom004_completed', deterministicRound, contextualAnalysis });
+      return result;
     }
     let identity: { serverVersion: string; model: string; digest: string } | undefined;
     try {
@@ -74,6 +85,7 @@ export async function runHom004Pipeline(input: Hom004PipelineInput): Promise<Hom
         ...(fallbackProvider.configurationFingerprint ? { configurationSha256: fallbackProvider.configurationFingerprint } : {}), state: 'failed', failure: 'fallback_identity_or_execution_failed' });
     }
   }
+  input.onStageObservation?.({ stage: 'hom004_completed', deterministicRound, contextualAnalysis });
   return { state: contextualAnalysis.state, objectSha256: deterministicRound.objectSha256, deterministicRound, contextualAnalysis,
     failure: contextualAnalysis.failure, providerAttempts };
 }
