@@ -3,9 +3,9 @@ import type { Content, FunctionCall, GenerateContentResponseUsageMetadata } from
 import type { InspectorId, InspectorResult } from '../deterministic/contracts.js';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
-export const HOM004_RESULT_SCHEMA_VERSION = 'covil.hom004.analysis/1.3';
-export const HOM004_POLICY_VERSION = 'covil-inspection-policy/1.0';
-export const HOM004_PROMPT_VERSION = 'covil-hom004-contextual-inspector/1.2';
+export const HOM004_RESULT_SCHEMA_VERSION = 'covil.hom004.analysis/1.5';
+export const HOM004_POLICY_VERSION = 'covil-inspection-policy/1.1';
+export const HOM004_PROMPT_VERSION = 'covil-hom004-contextual-inspector/1.3';
 
 export interface GeminiConfiguration {
   project: string;
@@ -21,6 +21,8 @@ export interface GeminiConfiguration {
   maxComplementaryAnalyses?: number;
   maxContextBytes?: number;
   maxEstimatedCostUsd?: number;
+  /** Operator consent for sending package-derived context to a remote provider. Defaults to false. */
+  remoteProcessingAuthorized?: boolean;
 }
 
 export const DEFAULT_GEMINI_CONFIGURATION = Object.freeze({
@@ -34,6 +36,7 @@ export const DEFAULT_GEMINI_CONFIGURATION = Object.freeze({
   maxComplementaryAnalyses: 3,
   maxContextBytes: 384 * 1024,
   maxEstimatedCostUsd: 0.75,
+  remoteProcessingAuthorized: false,
 });
 
 export interface ComplementaryRequest {
@@ -152,9 +155,20 @@ export interface Hom004AnalysisResult {
   deterministicCoverage: 'complete' | 'partial' | 'failed';
   institutionalSufficiency: 'not_assessed_by_hom004';
   failure: string | null;
+  /** Safe, enum-only diagnostics for rejected model declarations; never includes raw response text or reference values. */
+  validationDiagnostics: Array<{
+    rule: 'procedure_assessment_not_selected_or_duplicate' | 'procedure_reference_not_found' | 'model_procedure_coverage_without_evidence';
+    procedureId: string | null;
+    declaredState: 'addressed' | 'partial' | 'not_assessed' | null;
+    fileRefCount: number;
+    evidenceRefCount: number;
+  }>;
   summary: string;
   deterministicResults: InspectorResult[];
-  context: { sha256: string; instructionsVersion: string; instructionsSha256: string; procedures: Array<{ id: string; version: string; sha256: string; groupId: string | null; instructionState: 'delivered' | 'selected_not_confirmed' | 'omitted'; modelReportedCoverage: 'addressed' | 'partial' | 'not_assessed' | 'not_reported' | 'not_applicable'; rationale: string | null; fileRefs: string[]; evidenceRefs: string[]; reason: string }>; includedFiles: number; omittedFiles: number; includedBytes: number; omittedBytes: number; deterministicFindingsIncluded: number; deterministicFindingsOmitted: number; redactedFiles: number; limitations: string[] };
+  context: { sha256: string; instructionsVersion: string; instructionsSha256: string; validatedProfile: 'vlg' | 'other'; remoteProcessingAuthorized: boolean; processingMode: 'remote' | 'local' | 'none'; packageContentTransmissionAllowed: boolean;
+    procedures: Array<{ id: string; version: string; sha256: string; groupId: string | null; instructionState: 'delivered' | 'selected_not_confirmed' | 'omitted'; modelReportedCoverage: 'addressed' | 'partial' | 'not_assessed' | 'not_reported' | 'not_applicable'; rationale: string | null; fileRefs: string[]; evidenceRefs: string[]; reason: string }>;
+    files: Array<{ fileRef: string; path: string; sha256: string; bytes: number; contentType: 'text' | 'binary'; contentIncluded: boolean; disposition: 'included' | 'included_with_redactions' | 'omitted_binary' | 'omitted_remote_processing_unauthorized' | 'omitted_non_vlg_gitleaks_gate' | 'omitted_context_budget'; contentOmissionReason: string | null; redactionCount: number; truncated: false }>;
+    includedFiles: number; omittedFiles: number; includedBytes: number; omittedBytes: number; deterministicFindingsIncluded: number; deterministicFindingsOmitted: number; redactedFiles: number; limitations: string[] };
   findings: Hom004Finding[];
   behaviorAssessments: Array<{ topic: string; state: 'consistent' | 'concern' | 'unresolved' | 'not_applicable'; summary: string; fileRefs: string[]; evidenceRefs: string[] }>;
   uncertainties: string[];
@@ -174,8 +188,10 @@ export function validateGeminiConfiguration(config: GeminiConfiguration): Requir
   if (!(result.model in APPROVED_GEMINI_MODELS)) throw new TypeError('unsupported_or_preview_model_id');
   for (const [key, value] of Object.entries(result)) {
     if (key === 'project' || key === 'location' || key === 'model') continue;
+    if (key === 'remoteProcessingAuthorized') continue;
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError('invalid_gemini_budget_configuration');
   }
+  if (typeof result.remoteProcessingAuthorized !== 'boolean') throw new TypeError('invalid_remote_processing_authorization');
   // Nine is needed only by the explicitly gated synthetic procedural-staged COG-001
   // comparison (eight procedure calls plus consolidation); the institutional default remains five.
   if (result.requestTimeoutMs < 1_000 || result.requestTimeoutMs > 300_000 || result.maxWallMs < result.requestTimeoutMs || result.maxWallMs > 1_800_000 || result.maxInputTokens < 1_000 || result.maxInputTokens > 900_000 || result.maxOutputTokens < 256 || result.maxOutputTokens > 65_536 || result.maxTotalOutputTokens < result.maxOutputTokens || result.maxTotalOutputTokens > 100_000 || result.maxGenerationCalls < 1 || result.maxGenerationCalls > 9 || result.maxRetries < 0 || result.maxRetries > 2 || result.maxComplementaryAnalyses < 0 || result.maxComplementaryAnalyses > 3 || result.maxContextBytes < 16_384 || result.maxContextBytes > 2 * 1024 * 1024 || result.maxEstimatedCostUsd <= 0 || result.maxEstimatedCostUsd > 5) throw new TypeError('gemini_budget_out_of_range');

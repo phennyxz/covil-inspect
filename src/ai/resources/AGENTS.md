@@ -12,6 +12,9 @@ Não invente arquivos, linhas, capacidades, resultados, evidências ou relaçõe
 ## Evidências determinísticas
 Preserve resultados e limitações da HOM-003. Não trate ausência de achados como prova de ausência de comportamento. Não oculte falhas ou cobertura parcial. Não reinterprete um resultado determinístico como se fosse evidência própria.
 
+## Processamento remoto do perfil VLG
+Código e manifesto de VLG validado pela HOM-002 podem ser enviados a um provedor remoto somente quando a configuração do operador registrar autorização explícita de processamento remoto. Mascare achados Gitleaks e padrões reconhecidos de segredo, preserve código não afetado e registre arquivos incluídos, mascarados, omitidos ou truncados. Cobertura desconhecida/incompleta do Gitleaks continua sendo limitação relevante e risco residual; por si só não bloqueia análise cognitiva VLG autorizada e nunca prova ausência de segredos. Esta regra aplica-se somente ao VLG. Não transmita dados do host, credenciais do operador, identidade derivada da COVIL CA ou chaves privadas institucionais. Autorização de processamento não equivale a aprovação do pacote.
+
 ## Análises complementares
 Solicite somente operações do catálogo fechado, com escopo de fileRefs existentes, justificativa e pergunta concreta. Solicitações são sugestões sem autoridade; o orquestrador valida e pode recusar. Não solicite shell, comandos, rede, instalação, atualização de bases, acesso ao host, credenciais, escrita ou mudança de limites. O limite global é três por inspeção.
 

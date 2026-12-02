@@ -142,6 +142,12 @@ export function vertexConfigurationFromEnvironment(env: NodeJS.ProcessEnv = proc
       if (!Number.isFinite(parsed)) throw new TypeError('invalid_covil_gemini_cost_budget');
       return parsed;
     })(),
+    remoteProcessingAuthorized: (() => {
+      const raw = env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED;
+      if (raw === undefined || raw === '0') return false;
+      if (raw === '1') return true;
+      throw new TypeError('invalid_covil_hom004_remote_processing_authorization');
+    })(),
   };
   return validateGeminiConfiguration({ project: env.COVIL_GEMINI_PROJECT ?? '', location: env.COVIL_GEMINI_LOCATION ?? 'global', model: env.COVIL_GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL, ...budget });
 }
