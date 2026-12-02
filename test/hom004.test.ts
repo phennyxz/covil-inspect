@@ -550,7 +550,7 @@ test('integrated report checkpoints simulated provider gates, HTTP failures, inv
     assert.equal(report.provider.calls[2]?.jsonValid, false);
 
     await observeProviderOperation({ report, operation: 'countTokens', persist,
-      request: async mark => { mark(); return 321; }, onSuccess: (call, count) => { call.inputTokens = count; } });
+      request: async mark => { mark(); return 321; }, onSuccess: (call, count) => { call.inputTokens = count; call.inputTokenSource = 'countTokens'; } });
     assert.equal(report.provider.calls[3]?.state, 'completed');
     assert.equal(report.provider.calls[3]?.inputTokens, 321);
     await observeProviderOperation({ report, operation: 'generate', persist,
@@ -559,6 +559,8 @@ test('integrated report checkpoints simulated provider gates, HTTP failures, inv
     assert.equal(report.provider.calls[4]?.state, 'completed');
     assert.equal(report.provider.calls[4]?.finishReason, 'STOP');
     assert.equal(report.provider.calls[4]?.institutionalSchemaValid, true);
+    assert.equal(report.provider.calls[4]?.outputTokens, null, 'missing candidate/reasoning usage remains unknown, not zero');
+    assert.equal(report.provider.calls[4]?.reasoningTokens, null);
     report.execution.interruption = 'SIGTERM'; report.stage = 'interrupted:hom003:clamav:running'; persist();
     const stored = await readFile(path, 'utf8');
     assert.equal(stored.includes(privateMarker), false, 'provider error text and private prompts are never copied into the report');
@@ -642,7 +644,7 @@ test('opt-in real Vertex/HOM-003 test is disabled unless explicitly selected by 
       async countTokens(contents, toolsEnabled, signal) {
         return observeProviderOperation({ report, operation: 'countTokens', persist,
           request: async markSubmitted => { assertSecretAbsent(contents); markSubmitted(); return vertex.countTokens(contents, toolsEnabled, signal); },
-          onSuccess: (call, count) => { call.inputTokens = count; } });
+          onSuccess: (call, count) => { call.inputTokens = count; call.inputTokenSource = 'countTokens'; } });
       },
       async generate(request) {
         return observeProviderOperation({ report, operation: 'generate', persist,
@@ -650,7 +652,11 @@ test('opt-in real Vertex/HOM-003 test is disabled unless explicitly selected by 
           onSuccess: (call, response) => {
             call.finishReason = response.finishReason ?? null;
             call.inputTokens = response.inputTokensUsed ?? null;
-            call.outputTokens = response.outputTokensUsed ?? response.usage?.candidatesTokenCount ?? null;
+            call.inputTokenSource = response.inputTokensUsed === undefined ? 'unknown' : 'service_reported';
+            call.candidateTokens = response.usage?.candidatesTokenCount ?? null;
+            call.reasoningTokens = response.usage?.thoughtsTokenCount ?? null;
+            call.outputTokens = response.outputTokensUsed ?? (response.usage && response.usage.candidatesTokenCount !== undefined && response.usage.thoughtsTokenCount !== undefined
+              ? response.usage.candidatesTokenCount + response.usage.thoughtsTokenCount : null);
             report.provider.modelVersion = response.modelVersion ?? null;
             if (response.text !== undefined) {
               try { const parsed: unknown = JSON.parse(response.text); call.jsonValid = true; call.institutionalSchemaValid = isValidHom004Payload(parsed); }

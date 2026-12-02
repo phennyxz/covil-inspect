@@ -31,7 +31,7 @@ export interface IntegratedTestReport {
   inspectors: Record<string, IntegratedInspectorCheckpoint>;
   evidence: { integrity: 'not_evaluated' | 'passed' | 'failed'; references: number; verified: number; private: boolean };
   privacy: { gitleaksState: string | null; gitleaksFindings: number | null; packageTextTransmissionAllowed: boolean | null; fragmentGate: 'not_reached' | 'passed' | 'blocked'; secretFragmentsObserved: 0 | 1 | null };
-  provider: { providerVersion: string | null; modelVersion: string | null; calls: Array<{ operation: 'countTokens' | 'generate'; state: 'started' | 'completed' | 'failed'; startedAt: string; durationMs: number | null; requestSubmitted: boolean; serviceResponse: 'confirmed' | 'not_confirmed' | 'unknown'; httpStatus: number | null; diagnosticCode: string | null; diagnosticType: string | null; inputTokens: number | null; outputTokens: number | null; finishReason: string | null; jsonValid: boolean | null; institutionalSchemaValid: boolean | null }> };
+  provider: { providerVersion: string | null; modelVersion: string | null; calls: Array<{ operation: 'countTokens' | 'generate'; state: 'started' | 'completed' | 'failed'; startedAt: string; durationMs: number | null; requestSubmitted: boolean; serviceResponse: 'confirmed' | 'not_confirmed' | 'unknown'; httpStatus: number | null; diagnosticCode: string | null; diagnosticType: string | null; inputTokens: number | null; inputTokenSource: 'countTokens' | 'service_reported' | 'unknown'; outputTokens: number | null; candidateTokens: number | null; reasoningTokens: number | null; finishReason: string | null; jsonValid: boolean | null; institutionalSchemaValid: boolean | null }> };
   hom004: { state: string | null; failureCode: string | null; resultSchemaValid: boolean | null; referencesValid: boolean | null; ageRating: string | null; budget: unknown | null };
   acceptance: Array<{ criterion: string; state: 'satisfied' | 'not_satisfied' | 'not_evaluated'; reason: string | null }>;
 }
@@ -58,7 +58,8 @@ export function newIntegratedTestReport(input: { sourceCommit: string; project: 
 export function beginProviderCall(report: IntegratedTestReport, operation: 'countTokens' | 'generate', now = new Date().toISOString()) {
   const call: IntegratedTestReport['provider']['calls'][number] = { operation, state: 'started', startedAt: now, durationMs: null,
     requestSubmitted: false, serviceResponse: 'not_confirmed', httpStatus: null, diagnosticCode: null, diagnosticType: null,
-    inputTokens: null, outputTokens: null, finishReason: null, jsonValid: null, institutionalSchemaValid: null };
+    inputTokens: null, inputTokenSource: 'unknown', outputTokens: null, candidateTokens: null, reasoningTokens: null,
+    finishReason: null, jsonValid: null, institutionalSchemaValid: null };
   report.provider.calls.push(call);
   return call;
 }
