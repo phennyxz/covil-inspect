@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { createPublicKey } from 'node:crypto';
+import { createHash, createPublicKey } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ import { inspectWithGemini, isHom004AnalysisResult, isValidHom004Payload } from 
 import { runHom004Pipeline, vertexConfigurationFromEnvironment } from '../src/ai/pipeline.js';
 import { INSTITUTIONAL_INSTRUCTIONS } from '../src/ai/prompt.js';
 import { analyzeReadyObject, type LocalRound } from '../src/deterministic/local-round.js';
-import type { InspectorResult } from '../src/deterministic/contracts.js';
+import { isInspectorResult, type InspectorResult } from '../src/deterministic/contracts.js';
 import { ingest } from '../src/ingest.js';
 import { readZip } from '../src/zip.js';
 
@@ -92,6 +92,36 @@ test('HOM-004 rejects malformed output and invented file references without drop
     assert.equal(invalidReference.failure, 'model_reference_not_found');
     assert.ok(isHom004AnalysisResult(invalidReference));
     assert.equal(invalidReference.deterministicResults.length, round.results.length);
+  } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+});
+
+test('unconfirmed hypotheses remain contextual data and unsupported standalone age ratings fail closed', async () => {
+  const fixture = await setup();
+  try {
+    const round = await deterministic(fixture);
+    const context = buildAiContext({ inspectionId: 'hypothesis-is-not-verdict', ingestion: fixture.ingestion, round, maxContextBytes: 384 * 1024 });
+    const fileRef = context.files[0]!.fileRef;
+    const hypothesisPayload = JSON.stringify({ summary: 'An unresolved possibility is retained for later review.',
+      findings: [{ kind: 'unconfirmed_hypothesis', category: 'behavior', title: 'Unconfirmed association', severity: 'unknown', confidence: 0.2,
+        summary: 'A possible relationship cannot be confirmed.', justification: 'The supplied evidence does not establish the relationship.',
+        fileRefs: [fileRef], evidenceRefs: [], deterministicFindingRefs: [] }],
+      behaviorAssessments: [], uncertainties: ['The association is not established.'], limitations: [],
+      ageRating: { suggested: 'none', descriptors: [], justification: 'No age-related evidence was assessed.', confidence: 0 } });
+    const result = await inspectWithGemini({ inspectionId: 'hypothesis-is-not-verdict', ingestion: fixture.ingestion, deterministicRound: round,
+      provider: new MockProvider([{ text: hypothesisPayload, functionCalls: [] }]), configuration: config });
+    assert.equal(result.contextualAnalysisCompleted, true);
+    assert.equal(result.findings[0]?.kind, 'unconfirmed_hypothesis');
+    assert.equal('verdict' in result, false);
+    assert.equal(result.institutionalSufficiency, 'not_assessed_by_hom004');
+    assert.deepEqual(result.deterministicResults.map(item => item.inspector), round.results.map(item => item.inspector));
+
+    const unsupportedRating = JSON.stringify({ summary: 'No content supports an age suggestion.', findings: [], behaviorAssessments: [], uncertainties: [], limitations: [],
+      ageRating: { suggested: 'L', descriptors: ['language'], justification: 'There is no age-related content available.', confidence: 0.9 } });
+    const rejectedRating = await inspectWithGemini({ inspectionId: 'unsupported-age-rating', ingestion: fixture.ingestion, deterministicRound: round,
+      provider: new MockProvider([{ text: unsupportedRating, functionCalls: [] }]), configuration: config });
+    assert.equal(rejectedRating.state, 'failed');
+    assert.equal(rejectedRating.failure, 'unsupported_age_rating_suggestion');
+    assert.deepEqual(rejectedRating.deterministicResults.map(item => item.inspector), round.results.map(item => item.inspector));
   } finally { await rm(fixture.directory, { recursive: true, force: true }); }
 });
 
@@ -438,14 +468,44 @@ test('secret redaction removes private keys and common credential forms', () => 
 });
 
 test('opt-in real Vertex/HOM-003 test is disabled unless explicitly selected by operator', { skip: process.env.COVIL_HOM004_REAL !== '1' }, async () => {
-  const fixture = await setup();
+  const fixture = await setup('CTRL-009');
   try {
     const { VertexGeminiProvider } = await import('../src/ai/vertex-provider.js');
     const { vertexConfigurationFromEnvironment: readConfig } = await import('../src/ai/pipeline.js');
-    const environment = readConfig(process.env);
+    const environment = readConfig({ ...process.env,
+      COVIL_GEMINI_REQUEST_TIMEOUT_MS: '180000', COVIL_GEMINI_MAX_WALL_MS: '600000',
+      COVIL_GEMINI_MAX_INPUT_TOKENS: '19000', COVIL_GEMINI_MAX_OUTPUT_TOKENS: '1536',
+      COVIL_GEMINI_MAX_TOTAL_OUTPUT_TOKENS: '1536', COVIL_GEMINI_MAX_GENERATION_CALLS: '1',
+      COVIL_GEMINI_MAX_RETRIES: '0', COVIL_GEMINI_MAX_COMPLEMENTARY: '0',
+      COVIL_GEMINI_MAX_ESTIMATED_COST_USD: '0.0501' });
     const requiredData = ['COVIL_CLAMAV_DB', 'COVIL_CLAMAV_CERTS', 'COVIL_YARA_RULES', 'COVIL_YARA_RULES_LICENSE', 'COVIL_OSV_DB', 'COVIL_RETIRE_DB', 'COVIL_SEMGREP_RULES', 'COVIL_SEMGREP_RULES_LICENSE'];
     for (const name of requiredData) assert.ok(process.env[name], `${name} must be configured for real HOM-004 validation`);
-    const provider = new VertexGeminiProvider(environment);
+    const token = (await readZip(fixture.bytes)).get('assets/synthetic-credential.txt')?.toString('utf8').trim();
+    assert.ok(token, 'CTRL-009 must contain its documented synthetic credential');
+    const vertex = new VertexGeminiProvider(environment);
+    let countTokenCalls = 0;
+    let generationCalls = 0;
+    const assertSecretAbsent = (contents: Content[]) => {
+      const serialized = JSON.stringify(contents);
+      for (let start = 0; start < token.length; start++) for (let end = start + 8; end <= token.length; end++) {
+        assert.equal(serialized.includes(token.slice(start, end)), false, 'synthetic credential fragments must be blocked before Vertex count or generation');
+      }
+    };
+    // Inspect the exact Content objects at the provider boundary without logging or retaining them.
+    const provider: GeminiProvider = {
+      providerId: 'vertex-ai', modelId: environment.model, providerVersion: vertex.providerVersion,
+      additionalInputTokenReservation: toolsEnabled => vertex.additionalInputTokenReservation(toolsEnabled),
+      async countTokens(contents, toolsEnabled, signal) {
+        countTokenCalls++;
+        assertSecretAbsent(contents);
+        return vertex.countTokens(contents, toolsEnabled, signal);
+      },
+      async generate(request) {
+        generationCalls++;
+        assertSecretAbsent(request.contents);
+        return vertex.generate(request);
+      },
+    };
     const result = await runHom004Pipeline({ inspectionId: 'operator-real-vertex-fixture', ingestion: fixture.ingestion, quarantineDirectory: fixture.directory,
       provider, configuration: environment, deterministicOptions: {
         yaraRules: { path: process.env.COVIL_YARA_RULES!, license: process.env.COVIL_YARA_RULES_LICENSE! },
@@ -458,9 +518,79 @@ test('opt-in real Vertex/HOM-003 test is disabled unless explicitly selected by 
       } });
     assert.ok(result.contextualAnalysis);
     assert.notEqual(result.contextualAnalysis.state, 'failed');
-    assert.equal(result.deterministicRound?.results.length, 8);
-    assert.ok(result.deterministicRound?.results.every(item => item.status !== 'failed'));
+    assert.deepEqual(result.deterministicRound?.results.map(item => item.inspector).sort(),
+      ['clamav', 'yara', 'osv-scanner', 'gitleaks', 'retirejs', 'semgrep', 'covil-ast', 'text'].sort());
+    assert.ok(result.deterministicRound?.results.every(item => isInspectorResult(item) && item.status !== 'failed' && item.status !== 'skipped'));
+    for (const item of result.deterministicRound!.results) {
+      assert.equal(item.inputSha256, fixture.ingestion.receipt.sha256, `${item.inspector} must be bound to the original VLG hash`);
+      assert.ok(Number.isSafeInteger(item.coverage.examined) && item.coverage.examined >= 0);
+      assert.ok(Number.isSafeInteger(item.coverage.skipped) && item.coverage.skipped >= 0);
+      assert.ok(Array.isArray(item.limitations));
+      for (const evidence of item.evidence) {
+        const bytes = result.deterministicRound!.evidenceStore.get(evidence);
+        assert.equal(createHash('sha256').update(bytes).digest('hex'), evidence.sha256);
+        assert.equal(evidence.private, true);
+      }
+    }
+    const gitleaks = result.deterministicRound!.results.find(item => item.inspector === 'gitleaks')!;
+    assert.equal(gitleaks.status, 'completed', 'remote context requires completed Gitleaks coverage');
+    assert.equal(gitleaks.coverage.skipped, 0);
+    assert.ok(gitleaks.coverage.examined >= result.deterministicRound!.validatedFiles.size);
+    assert.ok(gitleaks.findings.length > 0, 'the synthetic control must exercise the positive secret gate');
+    const sanitizedContext = buildAiContext({ inspectionId: 'operator-real-vertex-fixture', ingestion: fixture.ingestion,
+      round: result.deterministicRound!, maxContextBytes: environment.maxContextBytes ?? 384 * 1024 });
+    assert.equal(sanitizedContext.packageTextTransmissionAllowed, false);
+    assert.equal(sanitizedContext.includedBytes, 0);
+    assert.ok(sanitizedContext.files.every(file => !file.contentIncluded));
+    for (let start = 0; start < token.length; start++) for (let end = start + 8; end <= token.length; end++) {
+      assert.equal(sanitizedContext.json.includes(token.slice(start, end)), false, 'synthetic credential fragments must be absent from serialized Vertex context');
+    }
+    assert.equal(countTokenCalls, 1);
+    assert.equal(generationCalls, 1);
+    assert.ok(isHom004AnalysisResult(result.contextualAnalysis));
+    assert.equal(result.contextualAnalysis.contextualAnalysisCompleted, true);
+    assert.equal(result.contextualAnalysis.institutionalSufficiency, 'not_assessed_by_hom004');
+    assert.equal(result.contextualAnalysis.context.includedFiles, 0);
+    assert.equal(result.contextualAnalysis.context.includedBytes, 0);
+    assert.ok(result.contextualAnalysis.context.omittedFiles > 0);
+    assert.ok(result.contextualAnalysis.context.redactedFiles > 0);
+    assert.ok(result.contextualAnalysis.context.procedures.length > 0);
+    for (const procedure of result.contextualAnalysis.context.procedures) {
+      assert.match(procedure.sha256, /^[a-f0-9]{64}$/);
+      assert.ok(['delivered', 'selected_not_confirmed', 'omitted'].includes(procedure.instructionState));
+      assert.ok(['addressed', 'partial', 'not_assessed', 'not_reported', 'not_applicable'].includes(procedure.modelReportedCoverage));
+      assert.ok(Array.isArray(procedure.fileRefs) && Array.isArray(procedure.evidenceRefs));
+      assert.ok(procedure.fileRefs.every(ref => sanitizedContext.files.some(file => file.fileRef === ref)));
+      assert.ok(procedure.evidenceRefs.every(ref => sanitizedContext.evidenceRefs.has(ref)));
+    }
+    for (const finding of result.contextualAnalysis.findings) {
+      assert.ok(finding.locations.every(location => sanitizedContext.files.some(file => file.fileRef === location.fileRef)));
+      assert.ok(finding.evidenceRefs.every(ref => sanitizedContext.evidenceRefs.has(ref)));
+      assert.ok(finding.deterministicFindingRefs.every(ref => sanitizedContext.deterministicFindingRefs.has(ref)));
+    }
+    for (const behavior of result.contextualAnalysis.behaviorAssessments) {
+      assert.ok(behavior.fileRefs.every(ref => sanitizedContext.files.some(file => file.fileRef === ref)));
+      assert.ok(behavior.evidenceRefs.every(ref => sanitizedContext.evidenceRefs.has(ref)));
+    }
+    const snapshot = result.contextualAnalysis.metrics.budget;
+    assert.equal(snapshot.countTokenRequests, 1);
+    assert.equal(snapshot.generationCalls, 1);
+    assert.equal(snapshot.retryAttempts, 0);
+    assert.equal(snapshot.complementaryAnalyses, 0);
+    assert.equal(snapshot.maxGenerationCalls, 1);
+    assert.equal(snapshot.maxComplementaryAnalyses, 0);
+    assert.equal(snapshot.maxInputTokens, 19000);
+    assert.equal(snapshot.maxOutputTokensPerCall, 1536);
+    assert.ok(snapshot.inputTokens <= snapshot.maxInputTokens);
+    assert.ok(snapshot.outputTokens <= snapshot.maxTotalOutputTokens);
     assert.equal(result.contextualAnalysis.objectSha256, fixture.ingestion.receipt.sha256);
+    assert.deepEqual(result.contextualAnalysis.deterministicResults.map(item => item.inspector).sort(),
+      result.deterministicRound?.results.map(item => item.inspector).sort());
+    assert.ok(result.contextualAnalysis.deterministicResults.every(item => item.inputSha256 === fixture.ingestion.receipt.sha256));
+    const safeResultJson = JSON.stringify(result.contextualAnalysis);
+    for (let start = 0; start < token.length; start++) for (let end = start + 8; end <= token.length; end++) {
+      assert.equal(safeResultJson.includes(token.slice(start, end)), false, 'synthetic credential fragments must not be persisted in the HOM-004 result');
+    }
     assert.deepEqual(await readFile(join(fixture.directory, fixture.ingestion.receipt.quarantineId)), fixture.bytes);
   } finally { await rm(fixture.directory, { recursive: true, force: true }); }
 });
