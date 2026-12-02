@@ -4,7 +4,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import { OllamaProvider } from '../dist/src/ai/ollama-provider.js';
 import { evaluateCognitiveScreen } from '../dist/src/ai/cognitive-screen.js';
 import { providerFailureDiagnostic } from '../dist/src/ai/provider-diagnostics.js';
-import { isSharedStructuralIncompatibility, stagedCaseState, summarizeCognitiveCases } from '../dist/src/ai/cognitive-runner-state.js';
+import { isSharedStructuralIncompatibility, reconcileAvailableUsage, stagedCaseState, summarizeCognitiveCases } from '../dist/src/ai/cognitive-runner-state.js';
 import { boundedSyntheticResponse, cognitiveSchemaErrors } from '../dist/src/ai/cognitive-runner-validation.js';
 import { selectProcedures } from '../dist/src/ai/procedures.js';
 
@@ -341,7 +341,7 @@ for (const [caseIndex, item] of selectedCases.entries()) {
       lastProgressAt.value = now; const tokens = [progress.inputTokens === undefined ? null : `input=${progress.inputTokens}`, progress.outputTokens === undefined ? null : `output=${progress.outputTokens}`].filter(Boolean).join(' ');
       process.stderr.write(`[cognitive:${item.id}] inferência em andamento: ${(progress.elapsedMs / 1000).toFixed(1)}s${tokens ? ` ${tokens}` : ' tokens indisponíveis'}\n`);
     } });
-    if (vertexBudget) { if (response.inputTokensUsed === undefined || response.outputTokensUsed === undefined) throw new Error('vertex_usage_metrics_missing'); vertexBudget.reconcileInputUsage(response.inputTokensUsed); vertexBudget.recordOutput(response.outputTokensUsed); }
+    if (vertexBudget) reconcileAvailableUsage(vertexBudget, response);
     responseText = response.text ?? '';
     const parsed = JSON.parse(responseText); const schemaErrors = cognitiveSchemaErrors(parsed);
     if (schemaErrors.length) { results.push({ id: item.id, family: item.family, state: 'operational_failure', reason: 'response_schema_invalid', schemaErrors,

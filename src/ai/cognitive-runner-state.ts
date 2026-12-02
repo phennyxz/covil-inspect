@@ -4,6 +4,22 @@ export interface CognitiveCaseForSummary {
   stageTrace?: Array<{ state: string; reason?: string; failureKind?: string }>;
 }
 
+export interface AvailableUsageBudget {
+  reconcileInputUsage(tokens: number): void;
+  recordOutput(tokens: number | undefined): void;
+}
+
+export interface AvailableUsageMetrics {
+  inputTokensUsed?: number;
+  outputTokensUsed?: number;
+}
+
+/** Reconcile only metrics the provider actually returned; missing values stay unknown. */
+export function reconcileAvailableUsage(budget: AvailableUsageBudget, metrics: AvailableUsageMetrics): void {
+  if (metrics.inputTokensUsed !== undefined) budget.reconcileInputUsage(metrics.inputTokensUsed);
+  budget.recordOutput(metrics.outputTokensUsed);
+}
+
 function errorStatus(error: unknown): number | null {
   if (!error || typeof error !== 'object' || !('status' in error)) return null;
   const status = (error as { status?: unknown }).status;

@@ -56,6 +56,28 @@ test('staged HTTP 400 INVALID_ARGUMENT is operational, stops later stages, and i
   assert.equal(invalidOutputSummary.screeningDivergences, 1, 'invalid model content remains a cognitive screening result');
 });
 
+test('missing Vertex usage metrics remain unknown while the full output reservation is retained', async () => {
+  const { AiInspectionBudget } = await import('../src/ai/budget.js');
+  const { reconcileAvailableUsage } = await import('../src/ai/cognitive-runner-state.js');
+  const budget = new AiInspectionBudget({
+    project: 'covil-test-project', location: 'global', model: 'gemini-3.8-flash',
+    requestTimeoutMs: 180000, maxWallMs: 600000, maxInputTokens: 19000, maxOutputTokens: 1024,
+    maxTotalOutputTokens: 1024, maxGenerationCalls: 1, maxRetries: 0, maxComplementaryAnalyses: 3,
+    maxEstimatedCostUsd: 0.045225,
+  });
+  budget.beginTokenCount();
+  budget.beginGeneration(3586, undefined, 1024);
+  reconcileAvailableUsage(budget, {});
+  const snapshot = budget.snapshot();
+  assert.equal(snapshot.inputUsageState, 'unavailable');
+  assert.equal(snapshot.outputUsageState, 'unavailable');
+  assert.equal(snapshot.inputTokensConfirmed, 0, 'counter is not confirmation that provider usage was zero');
+  assert.equal(snapshot.outputTokens, 0, 'counter is not confirmation that provider usage was zero');
+  assert.ok(snapshot.estimatedCostUsd >= 0.013059, 'worst-case output reservation remains in the estimate');
+  assert.equal(snapshot.generationCalls, 1);
+  assert.equal(snapshot.countTokenRequests, 1);
+});
+
 test('cognitive comparison runner requires at least two exact tags and has no shell execution path', () => {
   const env = { ...process.env, COVIL_OLLAMA_EXPERIMENTAL: '1', COVIL_OLLAMA_MODELS: 'one-model' };
   assert.throws(() => execFileSync(process.execPath, ['scripts/compare-cognitive-battery.mjs'], { cwd: root, env, encoding: 'utf8' }), /2–8 exact, already installed tags/);
