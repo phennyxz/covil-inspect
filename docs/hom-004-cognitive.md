@@ -41,6 +41,66 @@ Para um caso isolado, defina `COVIL_COGNITIVE_CASE=COG-001` com `npm run cogniti
 
 O runner aceita `COVIL_COGNITIVE_PROVIDER=vertex-ai`, `COVIL_COGNITIVE_ALLOW_PAID=1` e `COVIL_COGNITIVE_MAX_CASES` (padrão 1, máximo 14), além das variáveis `COVIL_GEMINI_*`. Esta opção faz chamadas potencialmente faturáveis e não é executada na CI. A validação integrada de Vertex também permanece opt-in via `COVIL_HOM004_REAL=1`; o teste adicional de function calling exige `COVIL_HOM004_REAL_FUNCTION=1`. Não usar esses comandos sem autorização operacional e teto de custo aceito.
 
+## Resultados reais no Vertex AI — Gemini 3.8 Flash
+
+Resultados informados pelo operador para a bateria sintética COG-001, com os critérios `covil.hom004.cognitive-acceptance/1.0` mantidos e expectations fora do contexto do modelo:
+
+| Método | Evidência observada | Classificação do runner | Custo/duração reportados | Conclusão |
+|---|---|---|---|---|
+| `original` | Uma resposta semanticamente pertinente ao COG-001; screening positivo | `screening_match` | aproximadamente 15 s; custo **estimado** US$ 0,010815 | Resultado promissor de um caso, sujeito a revisão semântica humana; não homologa o modelo |
+| `procedural-staged` | Oito perguntas procedurais receberam HTTP 400 `INVALID_ARGUMENT`; uma chamada de consolidação foi aceita, sem observações cognitivas válidas | O relatório legado não distinguiu corretamente as falhas operacionais de divergência cognitiva | Não informado; não inferir consumo confirmado ou custo zero a partir dos dados disponíveis | Não é evidência de divergência cognitiva: as respostas procedurais não chegaram a uma análise válida. O método permanece experimental |
+
+O runner staged agora conta falhas operacionais por operação e por caso, reporta perguntas omitidas separadamente e não avalia os critérios cognitivos de um caso com falha operacional. Um HTTP 400 `INVALID_ARGUMENT` interrompe imediatamente as chamadas staged subsequentes e a consolidação, pois o mesmo contrato/configuração projetado está sendo rejeitado; a pergunta que falhou permanece registrada com status HTTP, e etapas não enviadas ficam `omitted` com a causa compartilhada. Isso evita repetir chamadas faturáveis após incompatibilidade estrutural já demonstrada. Erros de provedor e timeout agregado são falhas operacionais; saídas do modelo com schema inválido ou referências inventadas são registradas como `invalid_model_output` e continuam sendo avaliadas como divergência cognitiva/cobertura, nunca mascaradas como indisponibilidade do provedor. O método `original` e o gate institucional HOM-002 → HOM-003 → HOM-004 não foram alterados.
+
+### Execução preparada dos 16 casos restantes
+
+COG-001 já foi executado em `original`; o comando abaixo prepara COG-002 a COG-017, um caso por processo, preservando checkpoint e relatório por caso. Ele **não foi executado nesta alteração**. Execute somente após autorização explícita para novas chamadas pagas. A lista é fixa e não inclui COG-001; os gabaritos continuam ocultos do modelo.
+
+Limites de cada caso: no máximo 1 geração, 1 chamada de contagem, zero retries, 19.000 tokens de entrada reservados (inclui a margem de schema do adaptador), 1.024 tokens de saída (inclui tokens de raciocínio nas métricas/custo do provedor), timeout de requisição 180 s, orçamento de parede 600 s e teto de custo configurado de US$ 0,045225. Para os 16 casos, a estimativa conservadora usa as tarifas padrão globais de US$ 1,50/M entrada e US$ 7,50/M saída: `(16 × 19.000 × 1,50 + 16 × 1.024 × 7,50) / 1.000.000 × 1,25 = US$ 0,7236`. A tarifa introdutória atualmente publicada para Vertex global é metade desses valores até 31/12/2026, equivalente a US$ 0,3618 no mesmo teto; a estimativa acima usa o preço padrão para permanecer conservadora. A tarifa depende da data, região e tokens efetivamente reportados; não é garantia de cobrança. O preço oficial informa que a saída inclui tokens de resposta e raciocínio ([Vertex AI Generative AI pricing](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing)).
+
+Cada execução é limitada individualmente por token e custo. A soma de seus limites previstos permanece abaixo de US$ 0,75; ainda assim, as métricas são reconciliadas após cada resposta e uma anomalia de contagem pode terminar um processo sem que o conjunto continue comprometendo novos limites. `countTokens` não é uma geração; a autorização contempla até 16 chamadas de contagem e até 16 gerações.
+
+```bash
+npm run build
+
+aggregate_status=0
+for case_id in COG-002 COG-003 COG-004 COG-005 COG-006 COG-007 COG-008 COG-009 COG-010 COG-011 COG-012 COG-013 COG-014 COG-015 COG-016 COG-017; do
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  report="/tmp/covil-${case_id,,}-vertex-original.json"
+  COVIL_GEMINI_PROJECT=covil-inspect \
+  COVIL_GEMINI_LOCATION=global \
+  COVIL_GEMINI_MODEL=gemini-3.8-flash \
+  COVIL_GEMINI_REQUEST_TIMEOUT_MS=180000 \
+  COVIL_GEMINI_MAX_WALL_MS=600000 \
+  COVIL_GEMINI_MAX_INPUT_TOKENS=19000 \
+  COVIL_GEMINI_MAX_OUTPUT_TOKENS=1024 \
+  COVIL_GEMINI_MAX_TOTAL_OUTPUT_TOKENS=1024 \
+  COVIL_GEMINI_MAX_GENERATION_CALLS=1 \
+  COVIL_GEMINI_MAX_RETRIES=0 \
+  COVIL_GEMINI_MAX_ESTIMATED_COST_USD=0.045225 \
+  COVIL_COGNITIVE_PROVIDER=vertex-ai \
+  COVIL_COGNITIVE_METHOD=original \
+  COVIL_COGNITIVE_ALLOW_PAID=1 \
+  COVIL_COGNITIVE_CASE="$case_id" \
+  COVIL_COGNITIVE_MAX_CASES=1 \
+  COVIL_COGNITIVE_MAX_OUTPUT_TOKENS=1024 \
+  COVIL_COGNITIVE_TOTAL_TIMEOUT_MS=600000 \
+  COVIL_COGNITIVE_RUN_ID="${case_id,,}-vertex-original-${stamp}" \
+  COVIL_COGNITIVE_REPORT_PATH="${report%.json}.checkpoint.json" \
+    node scripts/with-vertex-config.mjs -- node scripts/run-cognitive-battery.mjs > "$report"
+  case_status=$?
+  if [ "$case_status" -eq 2 ]; then
+    aggregate_status=2
+  elif [ "$case_status" -eq 1 ] && [ "$aggregate_status" -eq 0 ]; then
+    aggregate_status=1
+  fi
+  printf '%s exit=%s report=%s\n' "$case_id" "$case_status" "$report"
+done
+exit "$aggregate_status"
+```
+
+O loop continua para os casos seguintes mesmo se um caso retornar divergência (1) ou falha operacional (2); cada relatório/checkpoint é independente e os códigos agregados preservam prioridade para falha operacional. Interrompa o loop manualmente se o orçamento compartilhado deixar de ser suficiente. Não defina a autorização paga até a gestão aprovar explicitamente esse lote.
+
 ## Referência experimental existente
 
 No ASUS S400C (Core i3-2365M, 2 núcleos/4 threads, AVX sem AVX2/FMA, 9,2 GiB), com Ollama 0.40.19 em CPU, Qwen 2.5 Coder 1.5B, DeepSeek Coder 1.3B e candidatos Qwen 3.5 0.8B/2B/4B foram executáveis, porém falharam na análise contextual do fluxo `localStorage → HTTP POST`. São candidatos experimentais sem aprovação cognitiva.

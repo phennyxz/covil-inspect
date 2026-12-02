@@ -29,6 +29,33 @@ test('Vertex procedural-staged cannot silently exceed its nine-generation COG-00
   assert.throws(() => execFileSync(process.execPath, ['scripts/run-cognitive-battery.mjs'], { cwd: root, env, encoding: 'utf8' }), /accepts one synthetic case/);
 });
 
+test('staged HTTP 400 INVALID_ARGUMENT is operational, stops later stages, and is excluded from cognitive divergence', async () => {
+  const { isSharedStructuralIncompatibility, stagedCaseState, summarizeCognitiveCases } = await import('../src/ai/cognitive-runner-state.js');
+  const invalidArgument = Object.assign(new Error('Vertex returned INVALID_ARGUMENT for responseJsonSchema'), { status: 400 });
+  assert.equal(isSharedStructuralIncompatibility(invalidArgument), true);
+  assert.equal(isSharedStructuralIncompatibility(Object.assign(new Error('quota exhausted'), { status: 429 })), false);
+  assert.equal(isSharedStructuralIncompatibility(Object.assign(new Error('INVALID_ARGUMENT'), { status: 503 })), false);
+  assert.equal(stagedCaseState(true, 'screening_divergence'), 'operational_failure');
+  const summary = summarizeCognitiveCases([{ method: 'procedural-staged', state: 'operational_failure', stageTrace: [
+    { state: 'failed', failureKind: 'provider_operation' }, ...Array.from({ length: 8 }, () => ({ state: 'omitted' })),
+  ] }]);
+  assert.equal(summary.operationalFailures, 1, 'count only the failed provider operation, not the skipped follow-up questions');
+  assert.equal(summary.operationalFailureCases, 1);
+  assert.equal(summary.omittedQuestions, 8);
+  assert.equal(summary.screeningDivergences, 0, 'operational failure is excluded from cognitive divergence counts');
+  const timeoutSummary = summarizeCognitiveCases([{ method: 'procedural-staged', state: 'operational_failure', stageTrace: [
+    { state: 'omitted', reason: 'aggregate_timeout_before_question' },
+    { state: 'omitted', reason: 'aggregate_timeout_before_question' },
+  ] }]);
+  assert.equal(timeoutSummary.operationalFailures, 1, 'one budget exhaustion is one operational event even when multiple questions are omitted');
+  assert.equal(timeoutSummary.omittedQuestions, 2);
+  const invalidOutputSummary = summarizeCognitiveCases([{ method: 'procedural-staged', state: 'screening_divergence', stageTrace: [
+    { state: 'failed', failureKind: 'invalid_model_output' },
+  ] }]);
+  assert.equal(invalidOutputSummary.operationalFailures, 0);
+  assert.equal(invalidOutputSummary.screeningDivergences, 1, 'invalid model content remains a cognitive screening result');
+});
+
 test('cognitive comparison runner requires at least two exact tags and has no shell execution path', () => {
   const env = { ...process.env, COVIL_OLLAMA_EXPERIMENTAL: '1', COVIL_OLLAMA_MODELS: 'one-model' };
   assert.throws(() => execFileSync(process.execPath, ['scripts/compare-cognitive-battery.mjs'], { cwd: root, env, encoding: 'utf8' }), /2–8 exact, already installed tags/);
@@ -199,7 +226,7 @@ test('procedural-staged performs sequential schema-limited inferences, validates
   } finally { await new Promise<void>(resolveClose => server.close(() => resolveClose())); }
 });
 
-test('procedural-staged rejects invented intermediate references and leaves mandatory coverage incomplete', async () => {
+test('procedural-staged treats invented intermediate references as cognitive output divergence, not provider failure', async () => {
   const server = createServer((request, response) => {
     if (request.url === '/api/version') { response.end(JSON.stringify({ version: '0.40.19' })); return; }
     if (request.url === '/api/tags') { response.end(JSON.stringify({ models: [{ name: 'test-model', digest: 'b'.repeat(64) }] })); return; }
@@ -224,8 +251,12 @@ test('procedural-staged rejects invented intermediate references and leaves mand
     let stdout = ''; child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
     const status = await new Promise<number | null>((resolveExit, rejectExit) => { const timer = setTimeout(() => child.kill('SIGKILL'), 20000); child.once('error', rejectExit); child.once('close', code => { clearTimeout(timer); resolveExit(code); }); });
     assert.equal(status, 1, stdout);
-    const report = JSON.parse(stdout) as { results: Array<{ state: string; proceduralCoverage: { mandatoryComplete: boolean }; stageTrace: Array<{ state: string; reason?: string; invalidReferences?: string[] }> }> };
+    const report = JSON.parse(stdout) as { summary: { screeningDivergences: number; operationalFailures: number }; results: Array<{ state: string; screening: { evaluated: boolean }; proceduralCoverage: { mandatoryComplete: boolean }; stageTrace: Array<{ state: string; reason?: string; invalidReferences?: string[] }> }> };
     assert.equal(report.results[0]?.proceduralCoverage.mandatoryComplete, false);
+    assert.equal(report.results[0]?.state, 'screening_divergence');
+    assert.equal(report.results[0]?.screening.evaluated, true);
+    assert.equal(report.summary.screeningDivergences, 1);
+    assert.equal(report.summary.operationalFailures, 0);
     assert.ok(report.results[0]?.stageTrace.some(stage => stage.reason === 'intermediate_reference_invalid' && stage.invalidReferences?.includes('/observations/0/fileRefs:file-99999')));
   } finally { await new Promise<void>(resolveClose => server.close(() => resolveClose())); }
 });

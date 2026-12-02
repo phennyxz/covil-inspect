@@ -243,6 +243,9 @@ test('provider failure diagnostics retain causal transport data while sanitizing
   assert.match(diagnostic.message, /fetch failed for \[endpoint\] at \[local-path\]/);
   assert.match(diagnostic.causeMessage ?? '', /Bearer \[redacted\] \[credential\] \[local-path\]/);
   assert.doesNotMatch(JSON.stringify(diagnostic), /supersecret|127\.0\.0\.1|operator|abcd/);
+  const http = providerFailureDiagnostic(Object.assign(new Error('INVALID_ARGUMENT: unsupported structured schema'), { status: 400 }));
+  assert.equal(http.httpStatus, 400);
+  assert.match(http.message, /INVALID_ARGUMENT/);
 });
 
 test('Ollama adapter accepts only strict tool request shapes and disables remote redirects', async () => {
