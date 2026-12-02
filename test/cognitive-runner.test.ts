@@ -96,6 +96,15 @@ test('synthetic response metadata distinguishes MAX_TOKENS, invalid JSON, and un
   assert.equal(partialMetrics.usage.outputTokensUsed, null, 'do not derive a full output count when reasoning-token usage is absent');
 });
 
+test('cognitive request timeout rounds fractional deadline remainder down for AbortSignal.timeout', async () => {
+  const { boundedTimeoutMs } = await import('../src/ai/cognitive-runner-validation.js');
+  assert.equal(boundedTimeoutMs(120000, 119893.915431), 119893);
+  assert.equal(boundedTimeoutMs(1000, 500.9), 500);
+  assert.equal(boundedTimeoutMs(1000, 0.5), 1);
+  assert.equal(Number.isInteger(boundedTimeoutMs(120000, 119893.915431)), true);
+  assert.doesNotThrow(() => AbortSignal.timeout(boundedTimeoutMs(120000, 119893.915431)));
+});
+
 test('cognitive comparison runner requires at least two exact tags and has no shell execution path', () => {
   const env = { ...process.env, COVIL_OLLAMA_EXPERIMENTAL: '1', COVIL_OLLAMA_MODELS: 'one-model' };
   assert.throws(() => execFileSync(process.execPath, ['scripts/compare-cognitive-battery.mjs'], { cwd: root, env, encoding: 'utf8' }), /2–8 exact, already installed tags/);

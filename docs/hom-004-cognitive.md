@@ -276,6 +276,12 @@ run_recheck COG-002
 
 O comando acima é apenas preparação; não foi executado e não autoriza cobrança. Cada nova chamada é faturável e depende de nova autorização do operador. A configuração do SDK não fará retry.
 
+### Tentativa autorizada interrompida antes da rede
+
+Na autorização seguinte, a execução de COG-002 (`runId=hom004-recheck-2fcb9ef-cog-002`, código-fonte `2fcb9ef1fdef29c87f7a4257a23c2d7aabae52e7`) falhou localmente ao criar o `AbortSignal`: o tempo restante calculado foi fracionário (`119893.915431 ms`), mas Node.js exige inteiro. O checkpoint confirmou `countTokenRequests=0`, `generationCalls=0`, custo estimado `$0` e uso não iniciado; nenhuma solicitação Vertex foi enviada. Como a falha era sistêmica para a rota do runner, o lote foi interrompido conforme a condição de parada e nenhum dos sete casos consumiu chamada paga. Relatório e checkpoint locais: `/tmp/hom004-recheck-cog-002.json` e `/tmp/hom004-recheck-cog-002.checkpoint.json`.
+
+A correção local arredonda para baixo o menor valor entre deadline restante e timeout configurado, com mínimo de 1 ms, nos três caminhos de timeout do runner cognitivo. Um teste verifica o valor fracionário observado e confirma que `AbortSignal.timeout` o aceita. A nova versão requer validação/CI e uma nova autorização para chamadas, pois o HEAD agora é diferente do commit indicado na autorização interrompida. Não há retomada automática.
+
 ## Critérios de entrada para o teste integrado HOM-002 → HOM-003 → HOM-004
 
 O teste integrado fica bloqueado até revisão/aceite semântico da bateria e obtenção de respostas estruturadas completas nos casos pendentes. Quando autorizado, deverá usar somente VLG sintético de controle assinado por chave de teste; exigir HOM-002 `ready`, conferir hash/quarentena original antes e depois; executar os oito inspetores HOM-003 na rodada real sem atualizar bases; registrar status, cobertura e limitações individuais; bloquear a transmissão se Gitleaks falhar ou não comprovar cobertura integral; confirmar sanitização de prompt e ausência de segredo no payload remoto; validar references/evidências contra o inventário; e validar schema local integral, `finishReason`, métricas e budget. Qualquer falha obrigatória deve permanecer `failed`/`partial`, nunca ser convertida em aprovação. O teste requer autorização separada de chamada Vertex; não foi executado nesta atividade.

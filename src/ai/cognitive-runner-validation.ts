@@ -11,6 +11,12 @@ export interface CognitiveSchemaError {
   message: string;
 }
 
+/** AbortSignal.timeout requires an integer; round a deadline remainder down without extending it. */
+export function boundedTimeoutMs(configuredTimeoutMs: number, remainingMs: number): number {
+  if (!Number.isFinite(configuredTimeoutMs) || configuredTimeoutMs <= 0 || !Number.isFinite(remainingMs)) return 1;
+  return Math.max(1, Math.floor(Math.min(configuredTimeoutMs, remainingMs)));
+}
+
 export type SyntheticFormatResult =
   | { status: 'json_valid'; value: unknown }
   | { status: 'invalid_json'; parseError: string }
