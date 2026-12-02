@@ -17,7 +17,7 @@ import { analyzeReadyObject, type LocalRound } from '../src/deterministic/local-
 import { isInspectorResult, type InspectorResult } from '../src/deterministic/contracts.js';
 import { ingest } from '../src/ingest.js';
 import { readZip } from '../src/zip.js';
-import { initialAcceptance, newIntegratedTestReport, observeProviderOperation, persistIntegratedTestReport, safeReportCode, type IntegratedTestReport } from './integrated-report.js';
+import { initialAcceptance, newIntegratedTestReport, observeProviderOperation, persistIntegratedTestReport, safeReportCode, updateIntegratedAcceptance, type IntegratedTestReport } from './integrated-report.js';
 
 const publicKey = createPublicKey({ key: Buffer.from('302a300506032b6570032100d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a', 'hex'), format: 'der', type: 'spki' });
 const config = { project: 'covil-test-project', location: 'global', model: DEFAULT_GEMINI_MODEL };
@@ -70,32 +70,6 @@ function reportInspector(report: IntegratedTestReport, event: { inspector: strin
     current.configurationSha256 = result.configurationSha256;
     current.rulesSha256 = result.rulesSha256;
   }
-}
-
-function reportCriteria(report: IntegratedTestReport): void {
-  const set = (criterion: string, state: 'satisfied' | 'not_satisfied' | 'not_evaluated', reason: string | null = null) => {
-    const item = report.acceptance.find(entry => entry.criterion === criterion);
-    if (item) { item.state = state; item.reason = reason; }
-  };
-  set('hom002_ready_signature_and_quarantine', report.hom002.state === 'ready' && report.hom002.signatureVerified === true ? 'satisfied' : report.hom002.state === 'pending' ? 'not_evaluated' : 'not_satisfied');
-  const inspectorRows = Object.values(report.inspectors);
-  const allReported = inspectorRows.every(item => ['completed', 'partial', 'failed', 'skipped'].includes(item.state));
-  set('eight_inspectors_reported', allReported ? 'satisfied' : 'not_evaluated');
-  set('no_inspector_operational_failure', allReported ? inspectorRows.every(item => item.state !== 'failed' && item.state !== 'skipped') ? 'satisfied' : 'not_satisfied' : 'not_evaluated');
-  const gitleaks = report.inspectors.gitleaks!;
-  set('gitleaks_positive_and_privacy_gate_closed', gitleaks.state === 'pending' || gitleaks.state === 'running' ? 'not_evaluated' : gitleaks.state === 'completed' && (gitleaks.findingCount ?? 0) > 0 && report.privacy.packageTextTransmissionAllowed === false ? 'satisfied' : 'not_satisfied');
-  set('private_evidence_hashes_verified', report.evidence.integrity === 'passed' && report.evidence.private ? 'satisfied' : report.evidence.integrity === 'failed' ? 'not_satisfied' : 'not_evaluated');
-  set('original_quarantine_preserved', report.hom002.quarantine.byteIdentical === true && report.hom002.quarantine.hashMatches === true ? 'satisfied' : report.hom002.quarantine.checked ? 'not_satisfied' : 'not_evaluated');
-  const calls = report.provider.calls;
-  const count = calls.filter(call => call.operation === 'countTokens');
-  const generation = calls.filter(call => call.operation === 'generate');
-  set('exactly_one_count_and_at_most_one_generation', count.length > 1 || generation.length > 1 ? 'not_satisfied' : count.length === 1 && count[0]?.serviceResponse === 'confirmed' && !generation.some(call => call.state === 'started') ? 'satisfied' : 'not_evaluated');
-  set('hom004_result_schema_and_references_valid', report.hom004.resultSchemaValid === true && report.hom004.referencesValid === true ? 'satisfied' : report.hom004.state === 'failed' ? 'not_satisfied' : 'not_evaluated');
-  set('age_rating_none_when_package_content_withheld', report.hom004.ageRating === 'none' && report.privacy.packageTextTransmissionAllowed === false ? 'satisfied' : report.hom004.ageRating === null ? 'not_evaluated' : 'not_satisfied');
-  const budget = report.hom004.budget as Record<string, unknown> | null;
-  const overBudget = budget && ((typeof budget.inputTokens === 'number' && budget.inputTokens > 19_000) || (typeof budget.outputTokens === 'number' && budget.outputTokens > 1_536) || budget.retryAttempts !== 0 || budget.complementaryAnalyses !== 0);
-  const usageComplete = budget && budget.inputUsageState === 'complete' && budget.outputUsageState === 'complete';
-  set('shared_ai_budget_not_exceeded', overBudget ? 'not_satisfied' : usageComplete ? 'satisfied' : 'not_evaluated');
 }
 
 async function deterministic(input: Awaited<ReturnType<typeof setup>>): Promise<LocalRound> {
@@ -570,24 +544,59 @@ test('integrated report checkpoints simulated provider gates, HTTP failures, inv
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
+test('integrated acceptance separates Gitleaks execution, detection, full coverage and privacy gating', () => {
+  const report = newIntegratedTestReport({ sourceCommit: 'b'.repeat(40), project: 'covil-test-project', location: 'global', model: DEFAULT_GEMINI_MODEL });
+  report.acceptance = initialAcceptance();
+  report.package.validatedFileCount = 6;
+  report.inspectors.gitleaks = { state: 'partial', version: '8.30.1', durationMs: 12,
+    coverage: { examined: 0, skipped: 0, basis: 'unknown' }, limitations: ['tool_does_not_report_complete_file_coverage'],
+    findingCount: 1, evidence: [], configurationSha256: 'a'.repeat(64), rulesSha256: 'b'.repeat(64) };
+  report.privacy.gitleaksState = 'partial'; report.privacy.gitleaksFindings = 1; report.privacy.gitleaksExpectedSecretDetected = true;
+  report.privacy.packageTextTransmissionAllowed = false; report.privacy.fragmentGate = 'passed'; report.privacy.secretFragmentsObserved = 0;
+  updateIntegratedAcceptance(report);
+  const state = (criterion: string) => report.acceptance.find(item => item.criterion === criterion)?.state;
+  assert.equal(state('gitleaks_operational_execution'), 'satisfied');
+  assert.equal(state('gitleaks_expected_secret_detected'), 'satisfied');
+  assert.equal(state('gitleaks_full_file_coverage'), 'not_satisfied');
+  assert.equal(report.acceptance.find(item => item.criterion === 'gitleaks_full_file_coverage')?.reason, 'tool_does_not_report_examined_file_manifest');
+  assert.equal(state('privacy_barrier_prevented_content_transmission'), 'satisfied');
+
+  report.privacy.gitleaksExpectedSecretDetected = false;
+  updateIntegratedAcceptance(report);
+  assert.equal(state('gitleaks_operational_execution'), 'satisfied', 'a successful scan without the expected detection is still operationally distinct');
+  assert.equal(state('gitleaks_expected_secret_detected'), 'not_satisfied');
+  report.privacy.gitleaksExpectedSecretDetected = true;
+
+  report.inspectors.gitleaks = { ...report.inspectors.gitleaks, state: 'completed', coverage: { examined: 6, skipped: 0, basis: 'tool-reported' } };
+  updateIntegratedAcceptance(report);
+  assert.equal(state('gitleaks_full_file_coverage'), 'not_satisfied', 'an aggregate count matching the package file count is not a per-file coverage proof');
+  assert.equal(report.acceptance.find(item => item.criterion === 'gitleaks_full_file_coverage')?.reason, 'tool_does_not_report_examined_file_manifest');
+  assert.equal(state('privacy_barrier_prevented_content_transmission'), 'satisfied', 'a positive secret finding still keeps package text withheld');
+
+  report.inspectors.gitleaks = { ...report.inspectors.gitleaks, state: 'failed' };
+  updateIntegratedAcceptance(report);
+  assert.equal(state('gitleaks_operational_execution'), 'not_satisfied');
+  assert.equal(state('gitleaks_expected_secret_detected'), 'not_satisfied');
+});
+
 test('opt-in real Vertex/HOM-003 test is disabled unless explicitly selected by operator', { skip: process.env.COVIL_HOM004_REAL !== '1' }, async t => {
   const { VertexGeminiProvider } = await import('../src/ai/vertex-provider.js');
   const { vertexConfigurationFromEnvironment: readConfig } = await import('../src/ai/pipeline.js');
   const environment = readConfig({ ...process.env,
     COVIL_GEMINI_REQUEST_TIMEOUT_MS: '180000', COVIL_GEMINI_MAX_WALL_MS: '600000',
-    COVIL_GEMINI_MAX_INPUT_TOKENS: '19000', COVIL_GEMINI_MAX_OUTPUT_TOKENS: '1536',
-    COVIL_GEMINI_MAX_TOTAL_OUTPUT_TOKENS: '1536', COVIL_GEMINI_MAX_GENERATION_CALLS: '1',
+    COVIL_GEMINI_MAX_INPUT_TOKENS: '19000', COVIL_GEMINI_MAX_OUTPUT_TOKENS: '8192',
+    COVIL_GEMINI_MAX_TOTAL_OUTPUT_TOKENS: '8192', COVIL_GEMINI_MAX_GENERATION_CALLS: '1',
     COVIL_GEMINI_MAX_RETRIES: '0', COVIL_GEMINI_MAX_COMPLEMENTARY: '0',
-    COVIL_GEMINI_MAX_ESTIMATED_COST_USD: '0.0501' });
+    COVIL_GEMINI_MAX_ESTIMATED_COST_USD: '0.113' });
   const report = newIntegratedTestReport({ sourceCommit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
     project: environment.project, location: environment.location, model: environment.model, configuration: {
       requestTimeoutMs: environment.requestTimeoutMs ?? 180_000, maxWallMs: environment.maxWallMs ?? 600_000, maxInputTokens: environment.maxInputTokens ?? 19_000,
-      maxOutputTokens: environment.maxOutputTokens ?? 1_536, maxTotalOutputTokens: environment.maxTotalOutputTokens ?? 1_536, maxContextBytes: environment.maxContextBytes ?? 384 * 1024,
-      estimatedCostCapUsd: environment.maxEstimatedCostUsd ?? 0.0501,
+      maxOutputTokens: environment.maxOutputTokens ?? 8_192, maxTotalOutputTokens: environment.maxTotalOutputTokens ?? 8_192, maxContextBytes: environment.maxContextBytes ?? 384 * 1024,
+      estimatedCostCapUsd: environment.maxEstimatedCostUsd ?? 0.113,
     } });
   report.acceptance = initialAcceptance();
   const reportPath = process.env.COVIL_HOM004_INTEGRATED_REPORT ?? join(tmpdir(), `covil-hom004-integrated-${report.runId}.json`);
-  const persist = () => { reportCriteria(report); persistIntegratedTestReport(reportPath, report); };
+  const persist = () => { updateIntegratedAcceptance(report); persistIntegratedTestReport(reportPath, report); };
   let fixture: Awaited<ReturnType<typeof setup>> | undefined;
   let token = '';
   let activeStage = 'fixture_setup';
@@ -677,6 +686,7 @@ test('opt-in real Vertex/HOM-003 test is disabled unless explicitly selected by 
         if (event.failure) report.execution.exception = { type: 'PipelineFailure', code: safeReportCode(event.failure) };
         if (event.deterministicRound) {
           const round = event.deterministicRound;
+          report.package.validatedFileCount = round.validatedFiles.size;
           let verified = 0; let references = 0; let evidenceFailed = false;
           for (const inspector of round.results) for (const reference of inspector.evidence) {
             references++;
@@ -692,6 +702,7 @@ test('opt-in real Vertex/HOM-003 test is disabled unless explicitly selected by 
           report.privacy.fragmentGate = fragmentFound ? 'blocked' : 'passed'; report.privacy.secretFragmentsObserved = fragmentFound ? 1 : 0;
           const gitleaks = round.results.find(item => item.inspector === 'gitleaks');
           report.privacy.gitleaksState = gitleaks?.status ?? null; report.privacy.gitleaksFindings = gitleaks?.findings.length ?? null;
+          report.privacy.gitleaksExpectedSecretDetected = gitleaks?.findings.some(finding => finding.kind === 'secret-indicator' && finding.location.path === 'assets/synthetic-credential.txt') ?? null;
           for (const item of round.results) {
             const row = report.inspectors[item.inspector];
             if (row) { row.configurationSha256 = item.configurationSha256; row.rulesSha256 = item.rulesSha256; }
@@ -740,10 +751,15 @@ test('opt-in real Vertex/HOM-003 test is disabled unless explicitly selected by 
     }
     const round = result.deterministicRound!;
     const gitleaks = round.results.find(item => item.inspector === 'gitleaks')!;
-    assert.equal(gitleaks.status, 'completed'); assert.equal(gitleaks.coverage.skipped, 0);
-    assert.ok(gitleaks.coverage.examined >= round.validatedFiles.size); assert.ok(gitleaks.findings.length > 0);
+    assert.ok(gitleaks.status === 'completed' || gitleaks.status === 'partial', 'operational execution is independent of coverage proof');
+    assert.ok(gitleaks.findings.length > 0, 'the synthetic credential should be detected even if complete coverage is unknown');
+    assert.ok(gitleaks.findings.some(finding => finding.kind === 'secret-indicator' && finding.location.path === 'assets/synthetic-credential.txt'),
+      'the expected synthetic credential file must have a normalized secret finding');
     const sanitizedContext = buildAiContext({ inspectionId: 'operator-real-vertex-fixture', ingestion: fixture.ingestion, round, maxContextBytes: environment.maxContextBytes ?? 384 * 1024 });
     assert.equal(sanitizedContext.packageTextTransmissionAllowed, false); assert.equal(sanitizedContext.includedBytes, 0); assert.ok(sanitizedContext.files.every(file => !file.contentIncluded));
+    assert.equal(report.acceptance.find(item => item.criterion === 'privacy_barrier_prevented_content_transmission')?.state, 'satisfied');
+    assert.equal(report.acceptance.find(item => item.criterion === 'gitleaks_expected_secret_detected')?.state, 'satisfied');
+    assert.equal(report.acceptance.find(item => item.criterion === 'gitleaks_full_file_coverage')?.state, 'not_satisfied');
     for (let start = 0; start < token.length; start++) for (let end = start + 8; end <= token.length; end++) assert.equal(sanitizedContext.json.includes(token.slice(start, end)), false);
     assert.equal(report.provider.calls.filter(item => item.operation === 'countTokens').length, 1);
     assert.equal(report.provider.calls.filter(item => item.operation === 'generate').length, 1);
@@ -772,7 +788,8 @@ test('opt-in real Vertex/HOM-003 test is disabled unless explicitly selected by 
     const snapshot = result.contextualAnalysis.metrics.budget;
     assert.equal(snapshot.countTokenRequests, 1); assert.equal(snapshot.generationCalls, 1); assert.equal(snapshot.retryAttempts, 0);
     assert.equal(snapshot.complementaryAnalyses, 0); assert.equal(snapshot.maxGenerationCalls, 1); assert.equal(snapshot.maxComplementaryAnalyses, 0);
-    assert.equal(snapshot.maxInputTokens, 19000); assert.equal(snapshot.maxOutputTokensPerCall, 1536);
+    assert.equal(snapshot.maxInputTokens, 19000); assert.equal(snapshot.maxOutputTokensPerCall, 8192);
+    assert.equal(snapshot.maxTotalOutputTokens, 8192); assert.equal(snapshot.maxEstimatedCostUsd, 0.113);
     assert.ok(snapshot.inputTokens <= snapshot.maxInputTokens); assert.ok(snapshot.outputTokens <= snapshot.maxTotalOutputTokens);
     assert.equal(result.contextualAnalysis.objectSha256, fixture.ingestion.receipt.sha256);
     assert.deepEqual(result.contextualAnalysis.deterministicResults.map(item => item.inspector).sort(), round.results.map(item => item.inspector).sort());

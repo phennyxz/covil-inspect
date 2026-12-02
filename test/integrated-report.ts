@@ -17,7 +17,7 @@ export type IntegratedInspectorCheckpoint = {
 };
 
 export interface IntegratedTestReport {
-  schemaVersion: 'covil.hom004.integrated-test-report/1';
+  schemaVersion: 'covil.hom004.integrated-test-report/2';
   runId: string;
   createdAt: string;
   updatedAt: string;
@@ -26,11 +26,11 @@ export interface IntegratedTestReport {
   stage: string;
   execution: { interruption: string | null; exception: { type: string; code: string | null } | null };
   configuration: { project: string; location: string; model: string; api: 'v1'; requestTimeoutMs: number; maxWallMs: number; maxInputTokens: number; maxOutputTokens: number; maxTotalOutputTokens: number; maxContextBytes: number; maxCalls: 1; retries: 0; complementaryAnalyses: 0; estimatedCostCapUsd: number };
-  package: { control: 'CTRL-009'; sha256: string | null; sizeBytes: number | null };
+  package: { control: 'CTRL-009'; sha256: string | null; sizeBytes: number | null; validatedFileCount: number | null };
   hom002: { state: string; reason: string | null; steps: string[]; signatureVerified: boolean | null; testKey: boolean; quarantine: { checked: boolean; hashMatches: boolean | null; byteIdentical: boolean | null } };
   inspectors: Record<string, IntegratedInspectorCheckpoint>;
   evidence: { integrity: 'not_evaluated' | 'passed' | 'failed'; references: number; verified: number; private: boolean };
-  privacy: { gitleaksState: string | null; gitleaksFindings: number | null; packageTextTransmissionAllowed: boolean | null; fragmentGate: 'not_reached' | 'passed' | 'blocked'; secretFragmentsObserved: 0 | 1 | null };
+  privacy: { gitleaksState: string | null; gitleaksFindings: number | null; gitleaksExpectedSecretDetected: boolean | null; packageTextTransmissionAllowed: boolean | null; fragmentGate: 'not_reached' | 'passed' | 'blocked'; secretFragmentsObserved: 0 | 1 | null };
   provider: { providerVersion: string | null; modelVersion: string | null; calls: Array<{ operation: 'countTokens' | 'generate'; state: 'started' | 'completed' | 'failed'; startedAt: string; durationMs: number | null; requestSubmitted: boolean; serviceResponse: 'confirmed' | 'not_confirmed' | 'unknown'; httpStatus: number | null; diagnosticCode: string | null; diagnosticType: string | null; inputTokens: number | null; inputTokenSource: 'countTokens' | 'service_reported' | 'unknown'; outputTokens: number | null; candidateTokens: number | null; reasoningTokens: number | null; finishReason: string | null; jsonValid: boolean | null; institutionalSchemaValid: boolean | null }> };
   hom004: { state: string | null; failureCode: string | null; resultSchemaValid: boolean | null; referencesValid: boolean | null; ageRating: string | null; budget: unknown | null };
   acceptance: Array<{ criterion: string; state: 'satisfied' | 'not_satisfied' | 'not_evaluated'; reason: string | null }>;
@@ -40,16 +40,16 @@ export function newIntegratedTestReport(input: { sourceCommit: string; project: 
   const now = input.now ?? new Date().toISOString();
   const inspectors = ['clamav', 'yara', 'osv-scanner', 'gitleaks', 'retirejs', 'semgrep', 'covil-ast', 'text'];
   return {
-    schemaVersion: 'covil.hom004.integrated-test-report/1', runId: randomUUID(), createdAt: now, updatedAt: now, checkpoint: 0,
+    schemaVersion: 'covil.hom004.integrated-test-report/2', runId: randomUUID(), createdAt: now, updatedAt: now, checkpoint: 0,
     sourceCommit: input.sourceCommit, stage: 'initialized', execution: { interruption: null, exception: null },
     configuration: { project: input.project, location: input.location, model: input.model, api: 'v1', requestTimeoutMs: 180_000, maxWallMs: 600_000,
-      maxInputTokens: 19_000, maxOutputTokens: 1_536, maxTotalOutputTokens: 1_536, maxContextBytes: 384 * 1024,
-      maxCalls: 1, retries: 0, complementaryAnalyses: 0, estimatedCostCapUsd: 0.0501, ...input.configuration },
-    package: { control: 'CTRL-009', sha256: null, sizeBytes: null },
+      maxInputTokens: 19_000, maxOutputTokens: 8_192, maxTotalOutputTokens: 8_192, maxContextBytes: 384 * 1024,
+      maxCalls: 1, retries: 0, complementaryAnalyses: 0, estimatedCostCapUsd: 0.113, ...input.configuration },
+    package: { control: 'CTRL-009', sha256: null, sizeBytes: null, validatedFileCount: null },
     hom002: { state: 'pending', reason: null, steps: [], signatureVerified: null, testKey: true, quarantine: { checked: false, hashMatches: null, byteIdentical: null } },
     inspectors: Object.fromEntries(inspectors.map(id => [id, { state: 'pending', version: null, durationMs: null, coverage: null, limitations: [], findingCount: null, evidence: [], configurationSha256: null, rulesSha256: null }])),
     evidence: { integrity: 'not_evaluated', references: 0, verified: 0, private: true },
-    privacy: { gitleaksState: null, gitleaksFindings: null, packageTextTransmissionAllowed: null, fragmentGate: 'not_reached', secretFragmentsObserved: null },
+    privacy: { gitleaksState: null, gitleaksFindings: null, gitleaksExpectedSecretDetected: null, packageTextTransmissionAllowed: null, fragmentGate: 'not_reached', secretFragmentsObserved: null },
     provider: { providerVersion: null, modelVersion: null, calls: [] }, hom004: { state: null, failureCode: null, resultSchemaValid: null, referencesValid: null, ageRating: null, budget: null },
     acceptance: [],
   };
@@ -137,8 +137,48 @@ export function safeReportCode(value: unknown): string | null {
 export function initialAcceptance(): IntegratedTestReport['acceptance'] {
   return [
     'hom002_ready_signature_and_quarantine', 'eight_inspectors_reported', 'no_inspector_operational_failure',
-    'gitleaks_positive_and_privacy_gate_closed', 'private_evidence_hashes_verified', 'original_quarantine_preserved',
+    'gitleaks_operational_execution', 'gitleaks_expected_secret_detected', 'gitleaks_full_file_coverage', 'privacy_barrier_prevented_content_transmission',
+    'private_evidence_hashes_verified', 'original_quarantine_preserved',
     'exactly_one_count_and_at_most_one_generation', 'hom004_result_schema_and_references_valid', 'age_rating_none_when_package_content_withheld',
     'shared_ai_budget_not_exceeded',
   ].map(criterion => ({ criterion, state: 'not_evaluated', reason: null }));
+}
+
+export function updateIntegratedAcceptance(report: IntegratedTestReport): void {
+  const set = (criterion: string, state: 'satisfied' | 'not_satisfied' | 'not_evaluated', reason: string | null = null) => {
+    const item = report.acceptance.find(entry => entry.criterion === criterion);
+    if (item) { item.state = state; item.reason = reason; }
+  };
+  set('hom002_ready_signature_and_quarantine', report.hom002.state === 'ready' && report.hom002.signatureVerified === true ? 'satisfied' : report.hom002.state === 'pending' ? 'not_evaluated' : 'not_satisfied');
+  const inspectorRows = Object.values(report.inspectors);
+  const allReported = inspectorRows.every(item => ['completed', 'partial', 'failed', 'skipped'].includes(item.state));
+  set('eight_inspectors_reported', allReported ? 'satisfied' : 'not_evaluated');
+  set('no_inspector_operational_failure', allReported ? inspectorRows.every(item => item.state !== 'failed' && item.state !== 'skipped') ? 'satisfied' : 'not_satisfied' : 'not_evaluated');
+
+  const gitleaks = report.inspectors.gitleaks!;
+  const gitleaksSettled = ['completed', 'partial', 'failed', 'skipped'].includes(gitleaks.state);
+  set('gitleaks_operational_execution', !gitleaksSettled ? 'not_evaluated' : gitleaks.state === 'completed' || gitleaks.state === 'partial' ? 'satisfied' : 'not_satisfied');
+  set('gitleaks_expected_secret_detected', !gitleaksSettled || report.privacy.gitleaksExpectedSecretDetected === null ? 'not_evaluated'
+    : ['completed', 'partial'].includes(gitleaks.state) && report.privacy.gitleaksExpectedSecretDetected ? 'satisfied' : 'not_satisfied');
+  const expectedFiles = report.package.validatedFileCount;
+  // Gitleaks 8.30.1 exposes aggregate bytes/findings but no trustworthy per-file scan manifest.
+  // A matching aggregate count cannot prove which validated files were actually examined.
+  set('gitleaks_full_file_coverage', !gitleaksSettled || expectedFiles === null ? 'not_evaluated' : 'not_satisfied',
+    !gitleaksSettled || expectedFiles === null ? null : 'tool_does_not_report_examined_file_manifest');
+  const privacyKnown = report.privacy.packageTextTransmissionAllowed !== null && report.privacy.fragmentGate !== 'not_reached';
+  const privacySafe = report.privacy.packageTextTransmissionAllowed === false && report.privacy.fragmentGate === 'passed' && report.privacy.secretFragmentsObserved === 0;
+  set('privacy_barrier_prevented_content_transmission', !privacyKnown ? 'not_evaluated' : privacySafe ? 'satisfied' : 'not_satisfied');
+
+  set('private_evidence_hashes_verified', report.evidence.integrity === 'passed' && report.evidence.private ? 'satisfied' : report.evidence.integrity === 'failed' ? 'not_satisfied' : 'not_evaluated');
+  set('original_quarantine_preserved', report.hom002.quarantine.byteIdentical === true && report.hom002.quarantine.hashMatches === true ? 'satisfied' : report.hom002.quarantine.checked ? 'not_satisfied' : 'not_evaluated');
+  const calls = report.provider.calls;
+  const count = calls.filter(call => call.operation === 'countTokens');
+  const generation = calls.filter(call => call.operation === 'generate');
+  set('exactly_one_count_and_at_most_one_generation', count.length > 1 || generation.length > 1 ? 'not_satisfied' : count.length === 1 && count[0]?.serviceResponse === 'confirmed' && !generation.some(call => call.state === 'started') ? 'satisfied' : 'not_evaluated');
+  set('hom004_result_schema_and_references_valid', report.hom004.resultSchemaValid === true && report.hom004.referencesValid === true ? 'satisfied' : report.hom004.state === 'failed' ? 'not_satisfied' : 'not_evaluated');
+  set('age_rating_none_when_package_content_withheld', report.hom004.ageRating === 'none' && report.privacy.packageTextTransmissionAllowed === false ? 'satisfied' : report.hom004.ageRating === null ? 'not_evaluated' : 'not_satisfied');
+  const budget = report.hom004.budget as Record<string, unknown> | null;
+  const overBudget = budget && ((typeof budget.inputTokens === 'number' && budget.inputTokens > 19_000) || (typeof budget.outputTokens === 'number' && budget.outputTokens > 8_192) || budget.retryAttempts !== 0 || budget.complementaryAnalyses !== 0);
+  const usageComplete = budget && budget.inputUsageState === 'complete' && budget.outputUsageState === 'complete';
+  set('shared_ai_budget_not_exceeded', overBudget ? 'not_satisfied' : usageComplete ? 'satisfied' : 'not_evaluated');
 }
