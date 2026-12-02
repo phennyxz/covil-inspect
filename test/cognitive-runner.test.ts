@@ -78,6 +78,24 @@ test('missing Vertex usage metrics remain unknown while the full output reservat
   assert.equal(snapshot.countTokenRequests, 1);
 });
 
+test('synthetic response metadata distinguishes MAX_TOKENS, invalid JSON, and unknown usage', async () => {
+  const { parseSyntheticProviderOutput, syntheticProviderCompletionMetadata } = await import('../src/ai/cognitive-runner-validation.js');
+  assert.deepEqual(parseSyntheticProviderOutput('{"ok":true}', 'MAX_TOKENS'), { status: 'output_limit_reached', jsonValid: true });
+  const malformed = parseSyntheticProviderOutput('{"ok":', 'STOP');
+  assert.equal(malformed.status, 'invalid_json');
+  if (malformed.status === 'invalid_json') assert.match(malformed.parseError, /JSON/);
+  assert.deepEqual(parseSyntheticProviderOutput('{"ok":true}', undefined), { status: 'json_valid', value: { ok: true } });
+  const metadata = syntheticProviderCompletionMetadata({ finishReason: 'STOP', usage: { promptTokenCount: 7 }, inputTokensUsed: 7 });
+  assert.equal(metadata.finishReason, 'STOP');
+  assert.equal(metadata.inputUsageState, 'complete');
+  assert.equal(metadata.outputUsageState, 'unavailable');
+  assert.deepEqual(metadata.usage, { promptTokenCount: 7, candidatesTokenCount: null, thoughtsTokenCount: null, totalTokenCount: null, outputTokensUsed: null });
+  const partialMetrics = syntheticProviderCompletionMetadata({ usage: { candidatesTokenCount: 6 } });
+  assert.equal(partialMetrics.outputUsageState, 'partial');
+  assert.equal(partialMetrics.usage.candidatesTokenCount, 6);
+  assert.equal(partialMetrics.usage.outputTokensUsed, null, 'do not derive a full output count when reasoning-token usage is absent');
+});
+
 test('cognitive comparison runner requires at least two exact tags and has no shell execution path', () => {
   const env = { ...process.env, COVIL_OLLAMA_EXPERIMENTAL: '1', COVIL_OLLAMA_MODELS: 'one-model' };
   assert.throws(() => execFileSync(process.execPath, ['scripts/compare-cognitive-battery.mjs'], { cwd: root, env, encoding: 'utf8' }), /2–8 exact, already installed tags/);

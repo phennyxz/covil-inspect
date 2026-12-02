@@ -5,7 +5,7 @@ import { OllamaProvider } from '../dist/src/ai/ollama-provider.js';
 import { evaluateCognitiveScreen } from '../dist/src/ai/cognitive-screen.js';
 import { providerFailureDiagnostic } from '../dist/src/ai/provider-diagnostics.js';
 import { isSharedStructuralIncompatibility, reconcileAvailableUsage, stagedCaseState, summarizeCognitiveCases } from '../dist/src/ai/cognitive-runner-state.js';
-import { boundedSyntheticResponse, cognitiveSchemaErrors } from '../dist/src/ai/cognitive-runner-validation.js';
+import { boundedSyntheticResponse, cognitiveSchemaErrors, parseSyntheticProviderOutput, syntheticProviderCompletionMetadata } from '../dist/src/ai/cognitive-runner-validation.js';
 import { selectProcedures } from '../dist/src/ai/procedures.js';
 
 const providerKind = process.env.COVIL_COGNITIVE_PROVIDER ?? 'ollama';
@@ -220,6 +220,7 @@ for (const [caseIndex, item] of selectedCases.entries()) {
   let inputTokens = 0;
   let outputTokens = 0;
   let responseText = null;
+  let providerCompletion = null;
   try {
     if (method === 'procedural-staged') {
       const syntheticRound = { validatedFiles: new Map([['manifest.json', Buffer.from(item.context)], ['src/cognitive-case.js', Buffer.from(item.context)]]), results: [] };
@@ -341,21 +342,31 @@ for (const [caseIndex, item] of selectedCases.entries()) {
       lastProgressAt.value = now; const tokens = [progress.inputTokens === undefined ? null : `input=${progress.inputTokens}`, progress.outputTokens === undefined ? null : `output=${progress.outputTokens}`].filter(Boolean).join(' ');
       process.stderr.write(`[cognitive:${item.id}] inferência em andamento: ${(progress.elapsedMs / 1000).toFixed(1)}s${tokens ? ` ${tokens}` : ' tokens indisponíveis'}\n`);
     } });
+    providerCompletion = syntheticProviderCompletionMetadata(response);
     if (vertexBudget) reconcileAvailableUsage(vertexBudget, response);
     responseText = response.text ?? '';
-    const parsed = JSON.parse(responseText); const schemaErrors = cognitiveSchemaErrors(parsed);
+    const format = parseSyntheticProviderOutput(responseText, response.finishReason);
+    if (format.status !== 'json_valid') {
+      const outputLimitReached = format.status === 'output_limit_reached';
+      results.push({ id: item.id, family: item.family, state: 'operational_failure', reason: outputLimitReached ? 'max_output_tokens_reached' : 'invalid_json_response',
+        failureKind: outputLimitReached ? 'output_limit_reached' : 'invalid_json', responseFormat: format, providerCompletion,
+        invalidResponse: { syntheticFixtureOnly: true, ...boundedSyntheticResponse(responseText) }, method, durationMs: performance.now() - started,
+        countedInputTokens, inputTokens: response.inputTokensUsed ?? null, outputTokens: response.outputTokensUsed ?? null }); await saveCheckpoint(); continue;
+    }
+    const parsed = format.value; const schemaErrors = cognitiveSchemaErrors(parsed);
     if (schemaErrors.length) { results.push({ id: item.id, family: item.family, state: 'operational_failure', reason: 'response_schema_invalid', schemaErrors,
       invalidResponse: { syntheticFixtureOnly: true, ...boundedSyntheticResponse(responseText) }, method, durationMs: performance.now() - started, estimatedInputTokens: countedInputTokens,
-      inputTokens: response.inputTokensUsed ?? null, outputTokens: response.outputTokensUsed ?? null }); await saveCheckpoint(); continue; }
+      providerCompletion, inputTokens: response.inputTokensUsed ?? null, outputTokens: response.outputTokensUsed ?? null }); await saveCheckpoint(); continue; }
     const allowed = { files: new Set(['file-00001', 'file-00002']), evidence: new Set(['evidence-osv-scanner-0001', 'evidence-covil-ast-0001', 'finding-gitleaks-0001']), findings: new Set(['finding-covil-ast-0001', 'finding-gitleaks-0001']) };
     const screening = evaluateCognitiveScreen(expectedById.get(item.id), parsed, allowed);
     results.push({ id: item.id, family: item.family, state: screening.screeningState, missingCriteria: screening.missing, prohibitedClaims: screening.prohibited,
       invalidReferences: screening.invalidReferences, missingSemanticChecks: screening.missingSemanticChecks, method, durationMs: performance.now() - started,
-      countedInputTokens, inputTokens: response.inputTokensUsed ?? null, outputTokens: response.outputTokensUsed ?? null, schemaValid: true, response: parsed });
+      countedInputTokens, inputTokens: response.inputTokensUsed ?? null, outputTokens: response.outputTokensUsed ?? null, schemaValid: true, providerCompletion, response: parsed });
   } catch (error) {
     const details = providerFailureDiagnostic(error); process.stderr.write(`[cognitive:${item.id}] falha operacional (${details.code ?? details.type}): ${details.message}\n`);
     results.push({ id: item.id, family: item.family, state: 'operational_failure', diagnostic: details, durationMs: performance.now() - started,
-      ...(countedInputTokens ? { estimatedInputTokens: countedInputTokens } : {}), method, ...(responseText === null ? {} : { invalidResponse: { syntheticFixtureOnly: true, ...boundedSyntheticResponse(responseText) } }) });
+      ...(countedInputTokens ? { estimatedInputTokens: countedInputTokens } : {}), method, ...(providerCompletion ? { providerCompletion } : {}),
+      ...(responseText === null ? {} : { invalidResponse: { syntheticFixtureOnly: true, ...boundedSyntheticResponse(responseText) } }) });
     inProgress = null;
   }
   await saveCheckpoint();

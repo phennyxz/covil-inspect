@@ -98,8 +98,8 @@ test('Vertex synthetic procedural calls serialize projected per-step schemas whi
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       requests.push({ url: String(url).replace(/\?key=[^&]+/, ''), body });
       if (String(url).includes(':countTokens')) return new Response(JSON.stringify({ totalTokens: 23 }), { status: 200, headers: { 'content-type': 'application/json' } });
-      return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: '{"state":"addressed","observations":[]}' }] }, finishReason: 'STOP' }],
-        usageMetadata: { promptTokenCount: 31, candidatesTokenCount: 11, thoughtsTokenCount: 3 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: '{"state":"addressed","observations":[]}' }] }, finishReason: 'MAX_TOKENS' }],
+        usageMetadata: { promptTokenCount: 31, candidatesTokenCount: 11, thoughtsTokenCount: 3, totalTokenCount: 45 } }), { status: 200, headers: { 'content-type': 'application/json' } });
     } } });
   const provider = new VertexGeminiProvider({ project: 'synthetic-project', location: 'global', model: 'gemini-3.8-flash' }, client);
   const contents = [{ role: 'user' as const, parts: [{ text: 'synthetic procedural prompt' }] }];
@@ -107,7 +107,12 @@ test('Vertex synthetic procedural calls serialize projected per-step schemas whi
   const answer = await provider.generateWithSchema({ contents, signal: new AbortController().signal, maxOutputTokens: 512, toolsEnabled: false }, schema);
   assert.equal(answer.text, '{"state":"addressed","observations":[]}');
   assert.deepEqual([answer.inputTokensUsed, answer.outputTokensUsed], [31, 14]);
-  assert.equal(requests.length, 2);
+  assert.equal(answer.finishReason, 'MAX_TOKENS');
+  assert.deepEqual([answer.usage?.promptTokenCount, answer.usage?.candidatesTokenCount, answer.usage?.thoughtsTokenCount, answer.usage?.totalTokenCount], [31, 11, 3, 45]);
+  const originalMethodAnswer = await provider.generate({ contents, signal: new AbortController().signal, maxOutputTokens: 512, toolsEnabled: false });
+  assert.equal(originalMethodAnswer.finishReason, 'MAX_TOKENS', 'the production/original method preserves the candidate terminal reason');
+  assert.deepEqual([originalMethodAnswer.usage?.candidatesTokenCount, originalMethodAnswer.usage?.thoughtsTokenCount], [11, 3]);
+  assert.equal(requests.length, 3);
   const projected = projectVertexResponseSchema(schema);
   const countConfig = (requests[0]!.body.config ?? requests[0]!.body) as { generationConfig: { responseJsonSchema: unknown } };
   assert.deepEqual(countConfig.generationConfig.responseJsonSchema, projected);
@@ -119,6 +124,20 @@ test('Vertex synthetic procedural calls serialize projected per-step schemas whi
   const validateOriginal = new Ajv2020({ strict: false }).compile(schema);
   assert.equal(validateOriginal({ state: 'addressed', observations: [], extra: true }), false, 'the unprojected local contract remains authoritative');
   assert.ok(provider.additionalInputTokenReservationForSchema(schema) >= Buffer.byteLength(JSON.stringify({ responseMimeType: 'application/json', responseJsonSchema: projected })));
+});
+
+test('Vertex adapter preserves finish reason and leaves absent usage metrics unavailable', async () => {
+  const { GoogleGenAI } = await import('@google/genai');
+  const { VertexGeminiProvider } = await import('../src/ai/vertex-provider.js');
+  const client = new GoogleGenAI({ vertexai: true, project: 'synthetic-project', location: 'global', apiVersion: 'v1', apiKey: 'synthetic-test-only',
+    httpOptions: { fetch: async () => new Response(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: '{"synthetic":true}' }] }, finishReason: 'STOP' }] }),
+      { status: 200, headers: { 'content-type': 'application/json' } }) } });
+  const provider = new VertexGeminiProvider({ project: 'synthetic-project', location: 'global', model: 'gemini-3.8-flash' }, client);
+  const result = await provider.generate({ contents: [{ role: 'user', parts: [{ text: 'synthetic test' }] }], signal: new AbortController().signal, maxOutputTokens: 256, toolsEnabled: false });
+  assert.equal(result.finishReason, 'STOP');
+  assert.equal(result.usage, undefined);
+  assert.equal(result.inputTokensUsed, undefined);
+  assert.equal(result.outputTokensUsed, undefined);
 });
 
 test('Vertex schema projection only changes outbound schemas; the original institutional validator retains omitted constraints', async () => {

@@ -306,6 +306,7 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
         try { budget.reconcileInputUsage(response.inputTokensUsed); } catch { failure = 'provider_input_token_budget_exhausted'; break; }
       }
       try { budget.recordOutput(usageOutputTokens(response)); } catch { failure = 'output_token_budget_exhausted'; break; }
+      if (response.finishReason === 'MAX_TOKENS') { failure = 'provider_max_output_tokens_reached'; break; }
       const calls = response.functionCalls;
       if (calls.length > 0) {
         if (!response.candidateContent) { failure = 'function_call_response_missing_content'; break; }

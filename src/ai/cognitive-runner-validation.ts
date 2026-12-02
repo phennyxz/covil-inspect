@@ -11,6 +11,50 @@ export interface CognitiveSchemaError {
   message: string;
 }
 
+export type SyntheticFormatResult =
+  | { status: 'json_valid'; value: unknown }
+  | { status: 'invalid_json'; parseError: string }
+  | { status: 'output_limit_reached'; jsonValid: boolean; parseError?: string };
+
+/** A provider-reported output cap makes the response incomplete even if its JSON happens to parse. */
+export function parseSyntheticProviderOutput(response: string, finishReason: string | undefined): SyntheticFormatResult {
+  let value: unknown;
+  let parseError: string | undefined;
+  try { value = JSON.parse(response); }
+  catch (error) { parseError = error instanceof Error ? error.message.slice(0, 300) : 'json_parse_failed'; }
+  if (finishReason === 'MAX_TOKENS') return { status: 'output_limit_reached', jsonValid: parseError === undefined, ...(parseError ? { parseError } : {}) };
+  if (parseError) return { status: 'invalid_json', parseError };
+  return { status: 'json_valid', value };
+}
+
+export interface SyntheticProviderCompletion {
+  finishReason?: string;
+  modelVersion?: string;
+  inputTokensUsed?: number;
+  outputTokensUsed?: number;
+  usage?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number; totalTokenCount?: number };
+}
+
+/** Whitelist only token counters and completion metadata; never persist provider payloads here. */
+export function syntheticProviderCompletionMetadata(response: SyntheticProviderCompletion) {
+  const usage = response.usage;
+  return {
+    finishReason: response.finishReason ?? null,
+    modelVersion: response.modelVersion ?? null,
+    inputUsageState: response.inputTokensUsed !== undefined ? 'complete' as const
+      : usage?.promptTokenCount !== undefined ? 'partial' as const : 'unavailable' as const,
+    outputUsageState: response.outputTokensUsed !== undefined ? 'complete' as const
+      : usage?.candidatesTokenCount !== undefined || usage?.thoughtsTokenCount !== undefined || usage?.totalTokenCount !== undefined ? 'partial' as const : 'unavailable' as const,
+    usage: {
+      promptTokenCount: usage?.promptTokenCount ?? null,
+      candidatesTokenCount: usage?.candidatesTokenCount ?? null,
+      thoughtsTokenCount: usage?.thoughtsTokenCount ?? null,
+      totalTokenCount: usage?.totalTokenCount ?? null,
+      outputTokensUsed: response.outputTokensUsed ?? null,
+    },
+  };
+}
+
 /** This diagnostic is intentionally consumed only by the synthetic cognitive runner. */
 export function cognitiveSchemaErrors(value: unknown): CognitiveSchemaError[] {
   if (validateSyntheticResponse(value)) return [];

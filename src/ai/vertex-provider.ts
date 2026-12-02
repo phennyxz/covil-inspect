@@ -88,6 +88,7 @@ export class VertexGeminiProvider implements AiProvider {
     const candidate = response.candidates?.[0];
     return { ...(response.text === undefined ? {} : { text: response.text }), functionCalls: response.functionCalls ?? [],
       ...(response.modelVersion === undefined ? {} : { modelVersion: response.modelVersion }), ...(response.usageMetadata === undefined ? {} : { usage: response.usageMetadata }),
+      ...(candidate?.finishReason === undefined ? {} : { finishReason: candidate.finishReason }),
       ...(candidate?.content === undefined ? {} : { candidateContent: candidate.content }),
       ...(response.usageMetadata?.promptTokenCount === undefined ? {} : { inputTokensUsed: response.usageMetadata.promptTokenCount }),
       ...(response.usageMetadata?.candidatesTokenCount === undefined || response.usageMetadata?.thoughtsTokenCount === undefined ? {} : {
@@ -104,6 +105,7 @@ export class VertexGeminiProvider implements AiProvider {
     const candidate = response.candidates?.[0];
     return { ...(response.text === undefined ? {} : { text: response.text }), functionCalls: response.functionCalls ?? [],
       ...(response.modelVersion === undefined ? {} : { modelVersion: response.modelVersion }), ...(response.usageMetadata === undefined ? {} : { usage: response.usageMetadata }),
+      ...(candidate?.finishReason === undefined ? {} : { finishReason: candidate.finishReason }),
       ...(candidate?.content === undefined ? {} : { candidateContent: candidate.content }),
       ...(response.usageMetadata?.promptTokenCount === undefined ? {} : { inputTokensUsed: response.usageMetadata.promptTokenCount }),
       ...(response.usageMetadata?.candidatesTokenCount === undefined || response.usageMetadata?.thoughtsTokenCount === undefined ? {} : {

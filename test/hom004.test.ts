@@ -194,6 +194,20 @@ test('provider-specific context overflow is an explicit failed result and never 
   } finally { await rm(fixture.directory, { recursive: true, force: true }); }
 });
 
+test('Vertex MAX_TOKENS is insufficient even when the returned text happens to parse as a valid payload', async () => {
+  const fixture = await setup();
+  try {
+    const round = await deterministic(fixture);
+    const provider: GeminiProvider = { providerId: 'vertex-ai', modelId: 'gemini-3.8-flash',
+      async countTokens() { return 100; }, async generate() { return { text: validPayload, functionCalls: [], finishReason: 'MAX_TOKENS', inputTokensUsed: 100, outputTokensUsed: 1024 }; } };
+    const result = await inspectWithGemini({ inspectionId: 'max-output-terminal', ingestion: fixture.ingestion, deterministicRound: round, provider, configuration: config });
+    assert.equal(result.state, 'failed');
+    assert.equal(result.failure, 'provider_max_output_tokens_reached');
+    assert.equal(result.contextualAnalysisCompleted, false);
+    assert.deepEqual(result.deterministicResults, round.results, 'deterministic evidence remains intact');
+  } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+});
+
 test('package prompt injection remains untrusted data in a bounded context', async () => {
   const fixture = await setup();
   try {

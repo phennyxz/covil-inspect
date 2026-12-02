@@ -93,6 +93,7 @@ export interface AiProviderResponse {
   text?: string;
   functionCalls: FunctionCall[];
   modelVersion?: string;
+  finishReason?: string;
   usage?: GenerateContentResponseUsageMetadata;
   candidateContent?: Content;
   inputTokensUsed?: number;
