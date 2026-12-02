@@ -550,6 +550,7 @@ test('opt-in real Vertex/HOM-003 test is disabled unless explicitly selected by 
     assert.ok(isHom004AnalysisResult(result.contextualAnalysis));
     assert.equal(result.contextualAnalysis.contextualAnalysisCompleted, true);
     assert.equal(result.contextualAnalysis.institutionalSufficiency, 'not_assessed_by_hom004');
+    assert.equal(result.contextualAnalysis.ageRating.suggested, 'none', 'with all package content withheld by the secret gate, no age category is supportable');
     assert.equal(result.contextualAnalysis.context.includedFiles, 0);
     assert.equal(result.contextualAnalysis.context.includedBytes, 0);
     assert.ok(result.contextualAnalysis.context.omittedFiles > 0);
