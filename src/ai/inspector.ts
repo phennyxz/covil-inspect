@@ -7,7 +7,7 @@ import inspectorResultSchema from '../schemas/inspector-result.schema.json' with
 import type { InspectorId, InspectorResult } from '../deterministic/contracts.js';
 import type { LocalRound } from '../deterministic/local-round.js';
 import type { IngestionResult } from '../ingest.js';
-import { buildAiContext, sanitizeModelText, sanitizePackageDerivedText, redactSensitiveText, type BuiltAiContext } from './context.js';
+import { buildAiContext, sanitizeModelText, sanitizePackageDerivedText, type BuiltAiContext } from './context.js';
 import { AiInspectionBudget } from './budget.js';
 import { DEFAULT_GEMINI_CONFIGURATION, HOM004_POLICY_VERSION, HOM004_PROMPT_VERSION, HOM004_RESULT_SCHEMA_VERSION, type AiProvider, type AiProviderResponse, type ComplementaryRecord, type ComplementaryRequest, type GeminiConfiguration, type Hom004AnalysisResult, type Hom004Finding, sha256Hex, summarizeInspectorResult, validateGeminiConfiguration } from './contracts.js';
 import { HOM004_POLICY_TEXT, PROMPT_SHA256 } from './prompt.js';
@@ -35,9 +35,10 @@ function procedureValidationDiagnostic(rule: ProcedureValidationDiagnostic['rule
   const state = assessment.state;
   const fileRefs = Array.isArray(assessment.fileRefs) ? assessment.fileRefs : [];
   const evidenceRefs = Array.isArray(assessment.evidenceRefs) ? assessment.evidenceRefs : [];
+  const deterministicFindingRefs = Array.isArray(assessment.deterministicFindingRefs) ? assessment.deterministicFindingRefs : [];
   return { rule, procedureId: typeof id === 'string' && PROCEDURE_IDS.has(id) ? id : null,
     declaredState: state === 'addressed' || state === 'partial' || state === 'not_assessed' ? state : null,
-    fileRefCount: fileRefs.length, evidenceRefCount: evidenceRefs.length };
+    fileRefCount: fileRefs.length, evidenceRefCount: evidenceRefs.length, deterministicFindingRefCount: deterministicFindingRefs.length };
 }
 
 function diagnosticsForValidationError(error: unknown): ProcedureValidationDiagnostic[] {
@@ -76,7 +77,15 @@ function failureCode(error: unknown, signal: AbortSignal): string {
 function sanitizeDeep(value: unknown, context?: BuiltAiContext): unknown {
   if (typeof value === 'string') return context ? sanitizePackageDerivedText(value, context) : sanitizeModelText(value);
   if (Array.isArray(value)) return value.map(child => sanitizeDeep(child, context));
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, sanitizeDeep(child, context)]));
+  if (value && typeof value === 'object') {
+    const result: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value)) {
+      const safeKey = context ? sanitizePackageDerivedText(key, context) : sanitizeModelText(key);
+      const uniqueKey = Object.hasOwn(result, safeKey) ? `${safeKey} [redacted-key-${Object.keys(result).length + 1}]` : safeKey;
+      result[uniqueKey] = sanitizeDeep(child, context);
+    }
+    return result;
+  }
   return value;
 }
 
@@ -100,8 +109,8 @@ function safeToolCallHistory(calls: FunctionCall[], context: BuiltAiContext): Co
     const parsed = parseComplementaryCall(call);
     const request = parsed.request;
     const args = request ? { inspector: request.inspector, operation: request.operation, scope: { fileRefs: request.fileRefs },
-      justification: context.packageContentTransmissionAllowed ? sanitizePackageDerivedText(request.justification, context) : '[withheld by content authorization policy]',
-      question: context.packageContentTransmissionAllowed ? sanitizePackageDerivedText(request.question, context) : '[withheld by content authorization policy]' } : {};
+      justification: context.packageContentProcessingAllowed ? sanitizePackageDerivedText(request.justification, context) : '[withheld by content authorization policy]',
+      question: context.packageContentProcessingAllowed ? sanitizePackageDerivedText(request.question, context) : '[withheld by content authorization policy]' } : {};
     return { functionCall: { ...(call.id ? { id: call.id } : {}), name: call.name ?? 'unknown_function', args } };
   }) };
 }
@@ -145,10 +154,11 @@ function validateReferences(payload: Record<string, unknown>, context: BuiltAiCo
     const id = assessment.procedureId as string;
     const fileRefs = assessment.fileRefs as string[];
     const evidenceRefs = assessment.evidenceRefs as string[];
+    const deterministicFindingRefs = assessment.deterministicFindingRefs as string[];
     if (!selectedProcedureIds.has(id) || seenProcedures.has(id)) throw new ModelPayloadValidationError('model_procedure_assessment_not_selected_or_duplicate', procedureValidationDiagnostic('procedure_assessment_not_selected_or_duplicate', assessment));
     seenProcedures.add(id);
-    if (fileRefs.some(ref => !context.fileByRef.has(ref)) || evidenceRefs.some(ref => !context.evidenceRefs.has(ref))) throw new ModelPayloadValidationError('model_reference_not_found', procedureValidationDiagnostic('procedure_reference_not_found', assessment));
-    if (assessment.state === 'addressed' && fileRefs.length + evidenceRefs.length === 0) throw new ModelPayloadValidationError('model_procedure_coverage_without_evidence', procedureValidationDiagnostic('model_procedure_coverage_without_evidence', assessment));
+    if (fileRefs.some(ref => !context.fileByRef.has(ref)) || evidenceRefs.some(ref => !context.evidenceRefs.has(ref)) || deterministicFindingRefs.some(ref => !context.deterministicFindingRefs.has(ref))) throw new ModelPayloadValidationError('model_reference_not_found', procedureValidationDiagnostic('procedure_reference_not_found', assessment));
+    if (assessment.state === 'addressed' && fileRefs.length + evidenceRefs.length + deterministicFindingRefs.length === 0) throw new ModelPayloadValidationError('model_procedure_coverage_without_evidence', procedureValidationDiagnostic('model_procedure_coverage_without_evidence', assessment));
   }
   const rating = payload.ageRating as Record<string, unknown>;
   if (rating.suggested !== 'none' && ((rating.descriptors as string[]).length === 0 || (!findings.some(item => (item.fileRefs as string[]).length + (item.evidenceRefs as string[]).length > 0) && behaviors.length === 0))) throw new Error('unsupported_age_rating_suggestion');
@@ -165,7 +175,7 @@ function payloadToResult(payload: Record<string, unknown>, context: BuiltAiConte
       title: finding.title as string, severity: finding.severity as Hom004Finding['severity'], confidence: finding.confidence as number,
       summary: finding.summary as string, justification: finding.justification as string,
       locations: refs.map(fileRef => { const path = context.fileByRef.get(fileRef)!.path;
-        return { fileRef, path: context.sensitivePaths.has(path) ? '[REDACTED_GITLEAKS_PATH]' : redactSensitiveText(path).text, ...(line === undefined ? {} : { line }), ...(column === undefined ? {} : { column }) }; }),
+        return { fileRef, path: context.sensitivePaths.has(path) ? '[REDACTED_GITLEAKS_PATH]' : sanitizePackageDerivedText(path, context), ...(line === undefined ? {} : { line }), ...(column === undefined ? {} : { column }) }; }),
       evidenceRefs: finding.evidenceRefs as string[], deterministicFindingRefs: finding.deterministicFindingRefs as string[] };
   });
   return { summary: clean.summary as string, findings, behaviorAssessments: clean.behaviorAssessments as Hom004AnalysisResult['behaviorAssessments'],
@@ -199,7 +209,7 @@ function configurationHash(config: Required<GeminiConfiguration>, provider: AiPr
     remoteProcessingAuthorized: config.remoteProcessingAuthorized }));
 }
 
-function procedureRows(plan: ProcedurePlan | null, delivered: boolean, payload?: Record<string, unknown>): Hom004AnalysisResult['context']['procedures'] {
+function procedureRows(plan: ProcedurePlan | null, delivered: boolean, payload?: Record<string, unknown>, context?: BuiltAiContext): Hom004AnalysisResult['context']['procedures'] {
   const reports = (payload?.procedureAssessments ?? []) as Array<Record<string, unknown>>;
   const byId = new Map(reports.map(item => [item.procedureId as string, item]));
   return (plan?.procedures ?? []).map(item => {
@@ -208,8 +218,9 @@ function procedureRows(plan: ProcedurePlan | null, delivered: boolean, payload?:
     return { id: item.id, version: item.version, sha256: item.sha256, groupId: item.groupId,
       instructionState: selected ? delivered ? 'delivered' as const : 'selected_not_confirmed' as const : 'omitted' as const,
       modelReportedCoverage: !selected ? 'not_applicable' as const : (report?.state as 'addressed' | 'partial' | 'not_assessed' | undefined) ?? 'not_reported' as const,
-      rationale: typeof report?.rationale === 'string' ? sanitizeModelText(report.rationale) : null,
-      fileRefs: (report?.fileRefs as string[] | undefined) ?? [], evidenceRefs: (report?.evidenceRefs as string[] | undefined) ?? [], reason: item.reason };
+      rationale: typeof report?.rationale === 'string' ? context ? sanitizePackageDerivedText(report.rationale, context) : sanitizeModelText(report.rationale) : null,
+      fileRefs: (report?.fileRefs as string[] | undefined) ?? [], evidenceRefs: (report?.evidenceRefs as string[] | undefined) ?? [],
+      deterministicFindingRefs: (report?.deterministicFindingRefs as string[] | undefined) ?? [], reason: item.reason };
   });
 }
 
@@ -225,8 +236,9 @@ function makeBaseResult(input: { inspectionId: string; objectSha256: string; con
     context: { sha256: input.context?.sha256 ?? '', instructionsVersion: input.context?.procedurePlan.instructionsVersion ?? input.procedurePlan?.instructionsVersion ?? 'unavailable', instructionsSha256: input.context?.procedurePlan.instructionsSha256 ?? input.procedurePlan?.instructionsSha256 ?? '',
       validatedProfile: input.context?.validatedProfile ?? 'other', remoteProcessingAuthorized: input.context?.remoteProcessingAuthorized ?? false,
       processingMode: input.context?.processingMode ?? 'none',
+      packageContentProcessingAllowed: input.context?.packageContentProcessingAllowed ?? false,
       packageContentTransmissionAllowed: input.context?.packageContentTransmissionAllowed ?? false,
-      procedures: procedureRows(input.context?.procedurePlan ?? input.procedurePlan, input.instructionsDelivered),
+      procedures: procedureRows(input.context?.procedurePlan ?? input.procedurePlan, input.instructionsDelivered, undefined, input.context ?? undefined),
       files: (input.context?.files ?? []).map(file => ({ fileRef: file.fileRef, path: file.path, sha256: file.sha256, bytes: file.bytes, contentType: file.contentType,
         contentIncluded: file.contentIncluded, disposition: file.disposition, contentOmissionReason: file.contentOmissionReason ?? null, redactionCount: file.redactionCount, truncated: file.truncated })),
       includedFiles: input.context?.files.filter(file => file.contentIncluded).length ?? 0,
@@ -239,27 +251,57 @@ function makeBaseResult(input: { inspectionId: string; objectSha256: string; con
 }
 
 function summarizeComplementaryResult(result: InspectorResult, context: BuiltAiContext): unknown {
+  for (const finding of result.findings) {
+    if (result.inspector !== 'gitleaks' && !/(?:secret|credential|password|private[-_ ]?key|access[-_ ]?token)/i.test(finding.kind)) continue;
+    context.sensitivePaths.add(finding.location.path);
+    let reportedValue = finding.value;
+    if (result.inspector === 'gitleaks') {
+      // Gitleaks output is never exposed. For newly detected findings, also
+      // learn maskable fragments from the local source location before any
+      // subsequent complementary result can return that content.
+      const source = [...context.fileByRef.values()].find(file => file.path === finding.location.path);
+      const lines = source ? source.bytes.toString('utf8').split('\n') : [];
+      reportedValue = finding.location.line === undefined ? lines.join('\n') : lines[finding.location.line - 1] ?? '';
+    }
+    const tokens = [reportedValue, ...(reportedValue.match(/[A-Za-z0-9_./+=-]{8,}/g) ?? [])];
+    for (const token of tokens) if (token.length >= 8 && token.length <= 1024 && context.sensitiveTextTokens.size < 256) context.sensitiveTextTokens.add(token);
+  }
   const summary = summarizeInspectorResult(result);
   summary.findings = result.findings.map(item => {
-    const flagged = result.inspector === 'gitleaks' || context.sensitivePaths.has(item.location.path);
+    const flagged = result.inspector === 'gitleaks' || context.sensitivePaths.has(item.location.path) || /(?:secret|credential|password|private[-_ ]?key|access[-_ ]?token)/i.test(item.kind);
     return { ...item, value: flagged ? '[redacted secret indicator]' : sanitizePackageDerivedText(item.value, context),
-      location: { ...item.location, path: flagged ? '[REDACTED_GITLEAKS_PATH]' : sanitizePackageDerivedText(item.location.path, context) } };
+      location: { ...item.location, path: flagged ? '[REDACTED_SENSITIVE_PATH]' : sanitizePackageDerivedText(item.location.path, context) } };
   });
   summary.limitations = result.limitations.map(value => sanitizePackageDerivedText(value, context));
+  // Evidence bytes remain in the private local evidence store. The model gets
+  // only integrity metadata and a stable reference, never raw evidence data.
+  summary.evidence = result.evidence.map(item => ({ sha256: item.sha256, bytes: item.bytes, mediaType: item.mediaType, private: item.private }));
   return requestSummary(sanitizeDeep(summary, context));
 }
 
-function safeDeterministicResults(results: InspectorResult[]): InspectorResult[] {
+function safeDeterministicResults(results: InspectorResult[], context?: BuiltAiContext, sourceFiles?: ReadonlyMap<string, Buffer>): InspectorResult[] {
   const gitleaks = results.find(result => result.inspector === 'gitleaks');
   const sensitivePaths = new Set(gitleaks?.findings.map(finding => finding.location.path) ?? []);
+  const fallbackContext = context ?? { sensitiveTextTokens: new Set<string>() };
+  if (!context && sourceFiles) for (const finding of gitleaks?.findings ?? []) {
+    const source = sourceFiles.get(finding.location.path);
+    if (!source) continue;
+    const text = source.toString('utf8');
+    const lines = text.split('\n');
+    const candidates = finding.location.line === undefined ? lines : [lines[finding.location.line - 1] ?? ''];
+    for (const line of candidates) for (const match of line.matchAll(/[A-Za-z0-9_./+=-]{8,}/g)) {
+      if (fallbackContext.sensitiveTextTokens.size >= 256) break;
+      if (match[0].length <= 1024) fallbackContext.sensitiveTextTokens.add(match[0]);
+    }
+  }
   return results.map(result => {
     const normalized = structuredClone(result);
     normalized.findings = normalized.findings.map(finding => {
       const withhold = result.inspector === 'gitleaks' || sensitivePaths.has(finding.location.path);
-      return { ...finding, value: withhold ? '[redacted secret indicator]' : sanitizeModelText(finding.value),
-        location: { ...finding.location, path: withhold ? 'withheld' : redactSensitiveText(finding.location.path).text } };
+      return { ...finding, value: withhold ? '[redacted secret indicator]' : sanitizePackageDerivedText(finding.value, fallbackContext),
+        location: { ...finding.location, path: withhold ? 'withheld' : sanitizePackageDerivedText(finding.location.path, fallbackContext) } };
     });
-    normalized.limitations = normalized.limitations.map(sanitizeModelText);
+    normalized.limitations = normalized.limitations.map(value => sanitizePackageDerivedText(value, fallbackContext));
     return normalized;
   });
 }
@@ -346,7 +388,7 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
       const calls = response.functionCalls;
       if (calls.length > 0) {
         if (!response.candidateContent) { failure = 'function_call_response_missing_content'; break; }
-        contents.push(safeToolCallHistory(calls, context));
+    contents.push(safeToolCallHistory(calls, context));
         const responseParts: Part[] = [];
         for (const call of calls) {
           const parsed = parseComplementaryCall(call);
@@ -357,7 +399,7 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
           } else {
             const request = { ...parsed.request, justification: sanitizePackageDerivedText(parsed.request.justification, context), question: sanitizePackageDerivedText(parsed.request.question, context) };
             const record: ComplementaryRecord = { ...request,
-              ...(!context.packageContentTransmissionAllowed ? { justification: '[withheld pending content authorization and coverage policy]', question: '[withheld pending content authorization and coverage policy]' } : {}), state: 'accepted' };
+              ...(!context.packageContentProcessingAllowed ? { justification: '[withheld pending content authorization and coverage policy]', question: '[withheld pending content authorization and coverage policy]' } : {}), state: 'accepted' };
             records.push(record);
             const key = `${request.inspector}:${request.operation}:${[...request.fileRefs].sort().join(',')}`;
             if (seenRequests.has(key)) { record.state = 'refused'; record.reason = 'duplicate_request'; toolResult = { state: 'refused', reason: record.reason }; }
@@ -374,16 +416,18 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
                     const file = context!.fileByRef.get(ref)!;
                     const content = context!.files.find(item => item.fileRef === ref);
                     if (!content || content.contentType !== 'text' || file.redactedText === null) return { fileRef: ref, state: 'omitted', reason: content?.contentOmissionReason ?? 'non_text_content' };
-                    const bytes = Buffer.byteLength(file.redactedText);
+                    const sanitizedPath = context!.sensitivePaths.has(file.path) ? '[REDACTED_GITLEAKS_PATH]' : sanitizePackageDerivedText(file.path, context!);
+                    const sanitizedContent = sanitizePackageDerivedText(file.redactedText, context!);
+                    const bytes = Buffer.byteLength(sanitizedContent) + Buffer.byteLength(sanitizedPath);
                     if (bytes > MAX_RETRIEVAL_BYTES_PER_OPERATION || bytes > MAX_RETRIEVAL_BYTES_TOTAL - retrievedBytesTotal) return { fileRef: ref, state: 'omitted', reason: 'retrieval_byte_budget_exhausted' };
                     retrievedBytesTotal += bytes;
-                    return context!.packageContentTransmissionAllowed
-                      ? { fileRef: ref, path: context!.sensitivePaths.has(file.path) ? '[REDACTED_GITLEAKS_PATH]' : sanitizePackageDerivedText(file.path, context!), state: 'retrieved', content: sanitizePackageDerivedText(file.redactedText, context!) }
+                    return context!.packageContentProcessingAllowed
+                      ? { fileRef: ref, path: sanitizedPath, state: 'retrieved', content: sanitizedContent }
                       : { fileRef: ref, state: 'omitted', reason: 'package_content_not_authorized_by_profile_policy' };
                   });
                   record.state = chunks.some(chunk => chunk.state === 'omitted') ? 'partial' : 'completed';
                   record.resultSummary = { retrievedFiles: chunks.filter(chunk => chunk.state === 'retrieved').length, omittedFiles: chunks.filter(chunk => chunk.state === 'omitted').length };
-                  toolResult = context!.packageContentTransmissionAllowed
+                  toolResult = context!.packageContentProcessingAllowed
                     ? { state: record.state, justification: request.justification, question: request.question, files: chunks }
                     : { state: 'partial', reason: 'package_content_not_authorized_by_profile_policy', files: chunks.map(chunk => ({ fileRef: chunk.fileRef, state: 'omitted', reason: 'package_content_not_authorized_by_profile_policy' })) };
                 } else {
@@ -395,12 +439,12 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
                   const result = await input.deterministicRound.runAdditionalInspector(inspector, paths);
                   if (result.inspector !== inspector || result.inputSha256 !== input.deterministicRound.objectSha256 || result.status === 'failed') throw new Error('additional_inspector_failed');
                   record.state = result.status === 'completed' ? 'completed' : 'partial';
-                  record.resultSummary = context!.packageContentTransmissionAllowed
+                  record.resultSummary = context!.packageContentProcessingAllowed
                     ? summarizeComplementaryResult(result, context!)
                     : { inspector: result.inspector, version: result.version, state: result.status, findingCount: result.findings.length,
                       coverage: { examined: result.coverage.examined, skipped: result.coverage.skipped }, evidenceSha256: result.evidence.map(item => item.sha256),
                       detail: 'withheld_by_content_authorization_policy' };
-                  toolResult = context!.packageContentTransmissionAllowed
+                  toolResult = context!.packageContentProcessingAllowed
                     ? { state: record.state, question: request.question, result: summarizeComplementaryResult(result, context!) }
                     : { state: record.state, inspector: result.inspector, version: result.version, findings: result.findings.length,
                       coverage: { examined: result.coverage.examined, skipped: result.coverage.skipped }, evidenceSha256: result.evidence.map(item => item.sha256),
@@ -427,10 +471,10 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
       completed = true;
     }
 
-    const deterministicResults = safeDeterministicResults(input.deterministicRound.results);
+    const deterministicResults = safeDeterministicResults(input.deterministicRound.results, context ?? undefined, input.deterministicRound.validatedFiles);
     if (!finalPayload) return { ...makeBaseResult({ inspectionId: input.inspectionId, objectSha256: input.deterministicRound.objectSha256, config, context, procedurePlan, budget, startedAt, failure: failure ?? 'analysis_incomplete', deterministicResults, provider: input.provider, instructionsDelivered, validationDiagnostics, ...(modelVersion ? { modelVersion } : {}) }), complementaryAnalyses: records };
     const normalized = payloadToResult(finalPayload, context);
-    const reportedProcedureRows = procedureRows(context.procedurePlan, instructionsDelivered, finalPayload);
+    const reportedProcedureRows = procedureRows(context.procedurePlan, instructionsDelivered, finalPayload, context);
     const procedureCoverageIncomplete = reportedProcedureRows.some(item => item.instructionState === 'delivered' && item.modelReportedCoverage !== 'addressed');
     const budgetSnapshot = budget.snapshot();
     const usageMetricsIncomplete = budgetSnapshot.inputUsageState !== 'complete' || budgetSnapshot.outputUsageState !== 'complete';
@@ -444,6 +488,7 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
       institutionalSufficiency: 'not_assessed_by_hom004', failure: null, validationDiagnostics: [], deterministicResults,
       context: { sha256: context.sha256, instructionsVersion: context.procedurePlan.instructionsVersion, instructionsSha256: context.procedurePlan.instructionsSha256,
         validatedProfile: context.validatedProfile, remoteProcessingAuthorized: context.remoteProcessingAuthorized, processingMode: context.processingMode,
+        packageContentProcessingAllowed: context.packageContentProcessingAllowed,
         packageContentTransmissionAllowed: context.packageContentTransmissionAllowed,
         procedures: reportedProcedureRows,
         files: context.files.map(file => ({ fileRef: file.fileRef, path: file.path, sha256: file.sha256, bytes: file.bytes, contentType: file.contentType,
@@ -460,7 +505,7 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
   } catch (error) {
     const failure = error instanceof Error && ['hom004_requires_matching_ready_round', 'invalid_inspection_id', 'hom004_context_metadata_exceeds_budget', 'remote_processing_authorization_required'].includes(error.message) ? error.message : failureCode(error, overallSignal);
     validationDiagnostics = diagnosticsForValidationError(error);
-    const deterministicResults = safeDeterministicResults(input.deterministicRound.results);
+    const deterministicResults = safeDeterministicResults(input.deterministicRound.results, context ?? undefined, input.deterministicRound.validatedFiles);
     return { ...makeBaseResult({ inspectionId: input.inspectionId, objectSha256: input.deterministicRound.objectSha256, config, context, procedurePlan, budget, startedAt, failure, deterministicResults, provider: input.provider, instructionsDelivered, validationDiagnostics, ...(modelVersion ? { modelVersion } : {}) }), complementaryAnalyses: records };
   }
 }

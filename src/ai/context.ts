@@ -39,8 +39,8 @@ export interface BuiltAiContext {
   fileByRef: ReadonlyMap<string, { path: string; bytes: Buffer; redactedText: string | null }>;
   evidenceRefs: ReadonlySet<string>;
   deterministicFindingRefs: ReadonlySet<string>;
-  sensitivePaths: ReadonlySet<string>;
-  sensitiveTextTokens: ReadonlySet<string>;
+  sensitivePaths: Set<string>;
+  sensitiveTextTokens: Set<string>;
   limitations: string[];
   includedBytes: number;
   omittedBytes: number;
@@ -51,6 +51,7 @@ export interface BuiltAiContext {
   validatedProfile: 'vlg' | 'other';
   remoteProcessingAuthorized: boolean;
   processingMode: 'remote' | 'local' | 'none';
+  packageContentProcessingAllowed: boolean;
   packageContentTransmissionAllowed: boolean;
 }
 
@@ -80,13 +81,22 @@ export function sanitizePackageDerivedText(value: string, context: Pick<BuiltAiC
     if (token.length < 8) continue;
     text = text.replace(new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), '[REDACTED_GITLEAKS_MATCH]');
   }
-  return text.slice(0, 12_000);
+  // Callers enforce byte/token budgets; source retrieval must never truncate silently.
+  return text;
 }
 
-function sanitizeTree(value: unknown): unknown {
-  if (typeof value === 'string') return redactSensitiveText(value).text;
-  if (Array.isArray(value)) return value.map(sanitizeTree);
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sanitizeTree(item)]));
+function sanitizeTree(value: unknown, context: Pick<BuiltAiContext, 'sensitiveTextTokens'>): unknown {
+  if (typeof value === 'string') return sanitizePackageDerivedText(value, context);
+  if (Array.isArray(value)) return value.map(item => sanitizeTree(item, context));
+  if (value && typeof value === 'object') {
+    const result: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      const safeKey = sanitizePackageDerivedText(key, context);
+      const uniqueKey = Object.hasOwn(result, safeKey) ? `${safeKey} [redacted-key-${Object.keys(result).length + 1}]` : safeKey;
+      result[uniqueKey] = sanitizeTree(item, context);
+    }
+    return result;
+  }
   return value;
 }
 
@@ -102,9 +112,9 @@ function priority(path: string): number {
   return 3;
 }
 
-function safeEvidenceFinding(inspector: InspectorId, finding: { kind: string; value: string; location: { path: string; line?: number; column?: number }; declared?: boolean }) {
-  return { kind: finding.kind, value: inspector === 'gitleaks' ? '[redacted secret indicator]' : redactSensitiveText(finding.value).text,
-    location: { ...finding.location, path: redactSensitiveText(finding.location.path).text }, ...(finding.declared === undefined ? {} : { declared: finding.declared }) };
+function safeEvidenceFinding(inspector: InspectorId, finding: { kind: string; value: string; location: { path: string; line?: number; column?: number }; declared?: boolean }, context: Pick<BuiltAiContext, 'sensitiveTextTokens'>) {
+  return { kind: sanitizePackageDerivedText(finding.kind, context), value: inspector === 'gitleaks' ? '[redacted secret indicator]' : sanitizePackageDerivedText(finding.value, context),
+    location: { ...finding.location, path: sanitizePackageDerivedText(finding.location.path, context) }, ...(finding.declared === undefined ? {} : { declared: finding.declared }) };
 }
 
 function sanitizePackageContent(text: string, lineNumbers: ReadonlySet<number>, forceFileRedaction = false): { text: string; redactions: number } {
@@ -122,8 +132,8 @@ function sanitizePackageContent(text: string, lineNumbers: ReadonlySet<number>, 
   return { text: common.text, redactions: redactions + common.redactions };
 }
 
-function modelPackagePath(path: string, gitleaksPaths: ReadonlySet<string>): string {
-  return gitleaksPaths.has(path) ? '[REDACTED_GITLEAKS_PATH]' : redactSensitiveText(path).text;
+function modelPackagePath(path: string, gitleaksPaths: ReadonlySet<string>, context: Pick<BuiltAiContext, 'sensitiveTextTokens'>): string {
+  return gitleaksPaths.has(path) ? '[REDACTED_GITLEAKS_PATH]' : sanitizePackageDerivedText(path, context);
 }
 
 export function buildAiContext(input: AiContextInput): BuiltAiContext {
@@ -138,9 +148,9 @@ export function buildAiContext(input: AiContextInput): BuiltAiContext {
   const localProcessing = input.localProcessing === true;
   const secretCoverageComplete = Boolean(gitleaksResult && gitleaksResult.status === 'completed' && gitleaksResult.coverage.skipped === 0 && gitleaksResult.coverage.examined >= files.length);
   const nonVlgGitleaksGatePassed = secretCoverageComplete && gitleaksResult?.findings.length === 0;
-  const contentProcessingAllowed = (remoteProcessingAuthorized || localProcessing) && (validatedProfile === 'vlg' || nonVlgGitleaksGatePassed);
-  const processingMode = !contentProcessingAllowed ? 'none' as const : remoteProcessingAuthorized ? 'remote' as const : 'local' as const;
-  const packageContentTransmissionAllowed = contentProcessingAllowed;
+  const packageContentProcessingAllowed = (remoteProcessingAuthorized || localProcessing) && (validatedProfile === 'vlg' || nonVlgGitleaksGatePassed);
+  const processingMode = !packageContentProcessingAllowed ? 'none' as const : localProcessing ? 'local' as const : 'remote' as const;
+  const packageContentTransmissionAllowed = packageContentProcessingAllowed && !localProcessing && remoteProcessingAuthorized;
   const gitleaksPaths = new Set(input.round.results.filter(item => item.inspector === 'gitleaks').flatMap(item => item.findings.map(finding => finding.location.path)));
   const gitleaksLines = new Map<string, Set<number>>();
   for (const result of input.round.results.filter(item => item.inspector === 'gitleaks')) for (const finding of result.findings) {
@@ -155,8 +165,8 @@ export function buildAiContext(input: AiContextInput): BuiltAiContext {
     const source = files.find(file => file.path === path)?.content;
     if (source === null || source === undefined) continue;
     const sourceLines = source.split('\n');
-    for (const lineNumber of lines) {
-      const line = sourceLines[lineNumber - 1];
+    const candidateLines = lines.size === 0 ? sourceLines : [...lines].map(lineNumber => sourceLines[lineNumber - 1] ?? '');
+    for (const line of candidateLines) {
       if (!line) continue;
       for (const token of line.matchAll(/[A-Za-z0-9_./+=-]{8,}/g)) {
         if (sensitiveTextTokens.size >= 256) { sensitiveTokenBudgetReached = true; break; }
@@ -171,7 +181,7 @@ export function buildAiContext(input: AiContextInput): BuiltAiContext {
     inspector: result.inspector, version: result.version, status: result.status, inputSha256: result.inputSha256,
     configurationSha256: result.configurationSha256, rulesSha256: result.rulesSha256, observedAt: result.observedAt,
     durationMs: result.durationMs, exitCode: result.exitCode ?? null, coverage: { ...result.coverage },
-    limitations: result.limitations.map(value => redactSensitiveText(value).text),
+    limitations: result.limitations.map(value => sanitizePackageDerivedText(value, { sensitiveTextTokens })),
     evidence: result.evidence.map((item, index) => {
       const ref = `evidence-${result.inspector}-${String(index + 1).padStart(4, '0')}`;
       evidenceRefs.add(ref); return { ref, sha256: item.sha256, bytes: item.bytes, mediaType: item.mediaType, private: true as const };
@@ -180,8 +190,8 @@ export function buildAiContext(input: AiContextInput): BuiltAiContext {
       const ref = `finding-${result.inspector}-${String(index + 1).padStart(4, '0')}`;
       deterministicFindingRefs.add(ref);
       const flaggedPath = gitleaksPaths.has(finding.location.path);
-      return { ref, ...(flaggedPath ? { kind: finding.kind, value: '[redacted secret indicator]', location: { path: '[REDACTED_GITLEAKS_PATH]', ...(finding.location.line === undefined ? {} : { line: finding.location.line }) }, ...(finding.declared === undefined ? {} : { declared: finding.declared }) }
-        : safeEvidenceFinding(result.inspector, finding)) };
+      return { ref, ...(flaggedPath ? { kind: sanitizePackageDerivedText(finding.kind, { sensitiveTextTokens }), value: '[redacted secret indicator]', location: { path: '[REDACTED_GITLEAKS_PATH]', ...(finding.location.line === undefined ? {} : { line: finding.location.line }) }, ...(finding.declared === undefined ? {} : { declared: finding.declared }) }
+        : safeEvidenceFinding(result.inspector, finding, { sensitiveTextTokens })) };
     }),
   }));
   const filesWithContent: Array<{ fileRef: string; content: string }> = [];
@@ -190,11 +200,12 @@ export function buildAiContext(input: AiContextInput): BuiltAiContext {
   let selectedBytes = 0;
   let contentOmittedBytes = 0;
   let redactedFiles = 0;
-  const rawManifest = packageContentTransmissionAllowed ? decodeText(input.round.validatedFiles.get('manifest.json') ?? Buffer.alloc(0)) : null;
-  const packageManifest = rawManifest === null ? null : sanitizePackageContent(rawManifest, gitleaksLines.get('manifest.json') ?? new Set(), gitleaksPaths.has('manifest.json')).text;
+  const rawManifest = packageContentProcessingAllowed ? decodeText(input.round.validatedFiles.get('manifest.json') ?? Buffer.alloc(0)) : null;
+  const packageManifest = rawManifest === null ? null : sanitizePackageDerivedText(
+    sanitizePackageContent(rawManifest, gitleaksLines.get('manifest.json') ?? new Set(), gitleaksPaths.has('manifest.json')).text, { sensitiveTextTokens });
   let capabilities: unknown = null;
   if (rawManifest && !gitleaksPaths.has('manifest.json')) {
-    try { capabilities = sanitizeTree((JSON.parse(rawManifest) as { capabilities?: unknown }).capabilities ?? null); } catch { /* HOM-002 has already validated the manifest. */ }
+    try { capabilities = sanitizeTree((JSON.parse(rawManifest) as { capabilities?: unknown }).capabilities ?? null, { sensitiveTextTokens }); } catch { /* HOM-002 has already validated the manifest. */ }
   }
   const procedurePlan = input.procedurePlan ?? selectProcedures(input.round);
   const refsByPath = new Map(files.map(file => [file.path, file.ref]));
@@ -211,7 +222,7 @@ export function buildAiContext(input: AiContextInput): BuiltAiContext {
     return edges;
   });
   const contextBase = {
-    schemaVersion: 'covil.hom004.context/1.2', validatedProfile, remoteProcessingAuthorized, processingMode, packageContentTransmissionAllowed,
+    schemaVersion: 'covil.hom004.context/1.3', validatedProfile, remoteProcessingAuthorized, processingMode, packageContentProcessingAllowed, packageContentTransmissionAllowed,
     objectSha256: input.round.objectSha256,
     institutionalInstructions: { version: procedurePlan.instructionsVersion, sha256: procedurePlan.instructionsSha256 },
     selectedProcedures: { catalogVersion: procedurePlan.catalogVersion, groups: procedurePlan.groups,
@@ -219,16 +230,16 @@ export function buildAiContext(input: AiContextInput): BuiltAiContext {
     policy: { version: HOM004_POLICY_VERSION, text: HOM004_POLICY_TEXT },
     ingestion: { state: input.ingestion.status, vlgSignatureVerified: validatedProfile === 'vlg',
       limitations: input.ingestion.limitations.map(value => redactSensitiveText(value).text), inventorySha256: input.ingestion.evidence?.inventorySha256 ?? null,
-      ...(validatedProfile === 'vlg' && input.ingestion.evidence?.declaredCreatorId ? { declaredCreatorId: redactSensitiveText(input.ingestion.evidence.declaredCreatorId).text } : {}) },
+      ...(validatedProfile === 'vlg' && input.ingestion.evidence?.declaredCreatorId ? { declaredCreatorId: sanitizePackageDerivedText(input.ingestion.evidence.declaredCreatorId, { sensitiveTextTokens }) } : {}) },
     package: { manifest: packageManifest ? redactSensitiveText(packageManifest).text : null,
       capabilities,
-      inventory: files.map(file => ({ fileRef: file.ref, ...(packageContentTransmissionAllowed ? { path: modelPackagePath(file.path, gitleaksPaths) } : {}), sha256: file.sha256, bytes: file.bytes.length, contentType: file.content === null ? 'binary' : 'text' })),
-      relations: { staticImports: packageContentTransmissionAllowed ? relationshipGraph : [], directories: packageContentTransmissionAllowed ? [...new Set(files.filter(file => !gitleaksPaths.has(file.path)).map(file => file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : '.'))].sort().map(directory => ({ directory: redactSensitiveText(directory).text, fileRefs: files.filter(file => !gitleaksPaths.has(file.path) && (file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : '.') === directory).map(file => file.ref) })) : [] },
+      inventory: files.map(file => ({ fileRef: file.ref, ...(packageContentProcessingAllowed ? { path: modelPackagePath(file.path, gitleaksPaths, { sensitiveTextTokens }) } : {}), sha256: file.sha256, bytes: file.bytes.length, contentType: file.content === null ? 'binary' : 'text' })),
+      relations: { staticImports: packageContentProcessingAllowed ? relationshipGraph.filter(edge => !gitleaksPaths.has(files.find(file => file.ref === edge.fromFileRef)?.path ?? '') && !gitleaksPaths.has(files.find(file => file.ref === edge.toFileRef)?.path ?? '')) : [], directories: packageContentProcessingAllowed ? [...new Set(files.filter(file => !gitleaksPaths.has(file.path)).map(file => file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : '.'))].sort().map(directory => ({ directory: sanitizePackageDerivedText(directory, { sensitiveTextTokens }), fileRefs: files.filter(file => !gitleaksPaths.has(file.path) && (file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : '.') === directory).map(file => file.ref) })) : [] },
       metadataTransmission: !remoteProcessingAuthorized && !localProcessing ? 'withheld_processing_not_authorized'
         : validatedProfile === 'vlg' ? `validated_vlg_sanitized_content_${processingMode}; gitleaks_coverage_retained_as_limitation; detector_is_not_universal`
-          : packageContentTransmissionAllowed ? 'non_vlg_gitleaks_completed_full_coverage_no_findings; detector_is_not_universal' : 'non_vlg_package_text_withheld_pending_complete_clear_gitleaks_coverage' },
+          : packageContentProcessingAllowed ? 'non_vlg_gitleaks_completed_full_coverage_no_findings; detector_is_not_universal' : 'non_vlg_package_text_withheld_pending_complete_clear_gitleaks_coverage' },
     deterministicInspection: { state: input.round.status, objectSha256: input.round.objectSha256,
-      limitations: input.round.limitations.map(value => redactSensitiveText(value).text),
+      limitations: input.round.limitations.map(value => sanitizePackageDerivedText(value, { sensitiveTextTokens })),
       budget: input.round.budget, results: inspectorResults },
   };
   const encode = (omittedInventoryPaths: boolean) => JSON.stringify({ ...contextBase,
@@ -238,7 +249,7 @@ export function buildAiContext(input: AiContextInput): BuiltAiContext {
   // Add complete files in relevance order; never cut a file silently.
   for (const file of files) {
     if (file.content === null) { contentOmittedBytes += file.bytes.length; omissionReason.set(file.ref, 'omitted_binary'); continue; }
-    if (!packageContentTransmissionAllowed) {
+    if (!packageContentProcessingAllowed) {
       const reason: AiFileDisposition = !remoteProcessingAuthorized && !localProcessing ? 'omitted_remote_processing_unauthorized' : 'omitted_non_vlg_gitleaks_gate';
       fileByRef.get(file.ref)!.redactedText = `[WITHHELD_${reason.toUpperCase()}]`;
       contentOmittedBytes += file.bytes.length;
@@ -246,7 +257,9 @@ export function buildAiContext(input: AiContextInput): BuiltAiContext {
       omissionReason.set(file.ref, reason);
       continue;
     }
-    const { text, redactions } = sanitizePackageContent(file.content, gitleaksLines.get(file.path) ?? new Set(), gitleaksPaths.has(file.path));
+    const packageSanitized = sanitizePackageContent(file.content, gitleaksLines.get(file.path) ?? new Set(), gitleaksPaths.has(file.path));
+    const text = sanitizePackageDerivedText(packageSanitized.text, { sensitiveTextTokens });
+    const redactions = packageSanitized.redactions + (text === packageSanitized.text ? 0 : 1);
     fileByRef.get(file.ref)!.redactedText = text;
     const candidate = { fileRef: file.ref, content: text };
     filesWithContent.push(candidate);
@@ -262,7 +275,7 @@ export function buildAiContext(input: AiContextInput): BuiltAiContext {
   const limitations: string[] = [];
   if (contentOmittedBytes > 0) limitations.push('package_content_omitted_due_context_budget_or_binary_content');
   if (redactedFiles > 0) limitations.push('sensitive_source_content_redacted_before_provider_transmission');
-  if (!contentProcessingAllowed) limitations.push('package_processing_not_authorized; package_content_not_transmitted');
+  if (!packageContentProcessingAllowed) limitations.push('package_processing_not_authorized; package_content_not_transmitted');
   if (validatedProfile === 'vlg' && !secretCoverageComplete) limitations.push('gitleaks_coverage_incomplete_or_unknown; sanitized_vlg_analysis_authorized; undetected_secret_risk_remains');
   if (validatedProfile !== 'vlg' && !nonVlgGitleaksGatePassed) limitations.push('non_vlg_content_withheld_pending_complete_clear_gitleaks_coverage');
   if (gitleaksPaths.size > 0) limitations.push('gitleaks_identified_file_lines_masked; unaffected_file_context_preserved');
@@ -278,12 +291,12 @@ export function buildAiContext(input: AiContextInput): BuiltAiContext {
     const content = contentMeta.get(file.ref);
     const disposition: AiFileDisposition = content ? content.redactions > 0 ? 'included_with_redactions' : 'included'
       : omissionReason.get(file.ref) ?? 'omitted_binary';
-    return { fileRef: file.ref, path: modelPackagePath(file.path, gitleaksPaths), sha256: file.sha256, bytes: file.bytes.length,
+    return { fileRef: file.ref, path: modelPackagePath(file.path, gitleaksPaths, { sensitiveTextTokens }), sha256: file.sha256, bytes: file.bytes.length,
       contentType: file.content === null ? 'binary' : 'text', contentIncluded: content !== undefined, disposition, truncated: false as const,
       ...(content === undefined ? { contentOmissionReason: disposition } : {}), redactionCount: content?.redactions ?? 0 };
   }), fileByRef, evidenceRefs, deterministicFindingRefs, limitations, includedBytes: selectedBytes, omittedBytes: contentOmittedBytes,
     findingsIncluded: input.round.results.reduce((sum, result) => sum + result.findings.length, 0), findingsOmitted: 0, redactedFiles, procedurePlan,
-    validatedProfile, remoteProcessingAuthorized, processingMode, packageContentTransmissionAllowed, sensitivePaths: gitleaksPaths, sensitiveTextTokens };
+    validatedProfile, remoteProcessingAuthorized, processingMode, packageContentProcessingAllowed, packageContentTransmissionAllowed, sensitivePaths: gitleaksPaths, sensitiveTextTokens };
 }
 
 export function sanitizeModelText(value: string): string { return redactSensitiveText(value).text.slice(0, 12_000); }

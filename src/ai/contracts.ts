@@ -3,9 +3,9 @@ import type { Content, FunctionCall, GenerateContentResponseUsageMetadata } from
 import type { InspectorId, InspectorResult } from '../deterministic/contracts.js';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
-export const HOM004_RESULT_SCHEMA_VERSION = 'covil.hom004.analysis/1.5';
+export const HOM004_RESULT_SCHEMA_VERSION = 'covil.hom004.analysis/1.6';
 export const HOM004_POLICY_VERSION = 'covil-inspection-policy/1.1';
-export const HOM004_PROMPT_VERSION = 'covil-hom004-contextual-inspector/1.3';
+export const HOM004_PROMPT_VERSION = 'covil-hom004-contextual-inspector/1.4';
 
 export interface GeminiConfiguration {
   project: string;
@@ -162,11 +162,12 @@ export interface Hom004AnalysisResult {
     declaredState: 'addressed' | 'partial' | 'not_assessed' | null;
     fileRefCount: number;
     evidenceRefCount: number;
+    deterministicFindingRefCount: number;
   }>;
   summary: string;
   deterministicResults: InspectorResult[];
-  context: { sha256: string; instructionsVersion: string; instructionsSha256: string; validatedProfile: 'vlg' | 'other'; remoteProcessingAuthorized: boolean; processingMode: 'remote' | 'local' | 'none'; packageContentTransmissionAllowed: boolean;
-    procedures: Array<{ id: string; version: string; sha256: string; groupId: string | null; instructionState: 'delivered' | 'selected_not_confirmed' | 'omitted'; modelReportedCoverage: 'addressed' | 'partial' | 'not_assessed' | 'not_reported' | 'not_applicable'; rationale: string | null; fileRefs: string[]; evidenceRefs: string[]; reason: string }>;
+  context: { sha256: string; instructionsVersion: string; instructionsSha256: string; validatedProfile: 'vlg' | 'other'; remoteProcessingAuthorized: boolean; processingMode: 'remote' | 'local' | 'none'; packageContentProcessingAllowed: boolean; packageContentTransmissionAllowed: boolean;
+    procedures: Array<{ id: string; version: string; sha256: string; groupId: string | null; instructionState: 'delivered' | 'selected_not_confirmed' | 'omitted'; modelReportedCoverage: 'addressed' | 'partial' | 'not_assessed' | 'not_reported' | 'not_applicable'; rationale: string | null; fileRefs: string[]; evidenceRefs: string[]; deterministicFindingRefs: string[]; reason: string }>;
     files: Array<{ fileRef: string; path: string; sha256: string; bytes: number; contentType: 'text' | 'binary'; contentIncluded: boolean; disposition: 'included' | 'included_with_redactions' | 'omitted_binary' | 'omitted_remote_processing_unauthorized' | 'omitted_non_vlg_gitleaks_gate' | 'omitted_context_budget'; contentOmissionReason: string | null; redactionCount: number; truncated: false }>;
     includedFiles: number; omittedFiles: number; includedBytes: number; omittedBytes: number; deterministicFindingsIncluded: number; deterministicFindingsOmitted: number; redactedFiles: number; limitations: string[] };
   findings: Hom004Finding[];

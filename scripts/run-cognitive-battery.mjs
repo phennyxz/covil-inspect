@@ -175,7 +175,8 @@ function buildStagedInstitutionalResult(item, plan, stageRecords, observations, 
   const required = plan.procedures.filter(procedure => procedure.state === 'selected');
   const assessmentRows = stageRecords.map(record => ({ procedureId: record.procedureId, state: ['addressed', 'partial'].includes(record.state) ? record.state : 'not_assessed',
     rationale: record.reason ? `Question ${record.question} did not provide validated stage output: ${record.reason}.` : `Validated stage state ${record.state} with ${(record.validatedObservations ?? []).length} observation(s).`,
-    fileRefs: record.fileRefs ?? [], evidenceRefs: record.evidenceRefs ?? [] }));
+    fileRefs: record.fileRefs ?? [], evidenceRefs: record.evidenceRefs ?? [],
+    deterministicFindingRefs: unique((record.validatedObservations ?? []).flatMap(observation => observation.deterministicFindingRefs)) }));
   const completeStages = stageRecords.filter(record => record.state === 'addressed');
   const completeMandatory = required.filter(procedure => procedure.applicability === 'mandatory' && procedure.id !== 'consolidation')
     .every(procedure => completeStages.some(record => record.procedureId === procedure.id && record.validatedObservations?.length > 0));
@@ -199,11 +200,12 @@ function buildStagedInstitutionalResult(item, plan, stageRecords, observations, 
   const ageJustification = ageObservations.length ? ageObservations.map(value => value.statement).join(' ') : 'No age-rating indicator was selected from validated procedural observations; this is not a definitive rating.';
   const consolidationRefs = observationRefs(observations);
   assessmentRows.push({ procedureId: 'consolidation', state: completeMandatory && consolidation.valid ? 'addressed' : 'partial',
-    rationale: 'Deterministic projection of validated stage observations; no new evidence or references were added.', fileRefs: consolidationRefs.files, evidenceRefs: unique([...consolidationRefs.evidence, ...consolidationRefs.findings]) });
+    rationale: 'Deterministic projection of validated stage observations; no new evidence or references were added.', fileRefs: consolidationRefs.files,
+    evidenceRefs: consolidationRefs.evidence, deterministicFindingRefs: consolidationRefs.findings });
   const result = { summary: observations.length ? `Procedural synthesis from ${observations.length} validated observations. Statements below remain contextual interpretations, not a final verdict.` : 'No validated procedural observations were produced; contextual coverage is insufficient.',
     procedureAssessments: assessmentRows, findings, behaviorAssessments, uncertainties: uncertaintyTexts, limitations: limitationTexts,
     ageRating: { suggested: ageRating, descriptors: ageObservations.length ? consolidation.ageDescriptors : [], justification: ageJustification, confidence: ageObservations.length ? 0.5 : 0 } };
-  const allowedRefs = { files: new Set(allowed.files), evidence: new Set([...allowed.evidence, ...allowed.findings]), findings: new Set(allowed.findings) };
+  const allowedRefs = { files: new Set(allowed.files), evidence: new Set(allowed.evidence), findings: new Set(allowed.findings) };
   const hasOperationalFailure = stageRecords.some(record => record.state === 'failed' && record.failureKind === 'provider_operation'
     || record.state === 'omitted' && /^aggregate_timeout_before_(question|consolidation)$/.test(record.reason ?? ''));
   const checked = hasOperationalFailure

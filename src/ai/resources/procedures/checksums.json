@@ -1,5 +1,5 @@
 {
-  "src/ai/resources/AGENTS.md": "5f9132e3e80c39fa7ddb8aa1cbe1b8239b95b3343d45a7354f6e60d754b389f3",
+  "src/ai/resources/AGENTS.md": "b5a9a1efe5ec2a69c45e45cf2092df5be68f0587265e0491eb3fd45c5d4cabe8",
   "src/ai/resources/procedures/manifest.json": "cca12a330379cfa8fd1a0a5188b53251d9fef69b1d4a7fe2a0076c58dec66ef8",
   "src/ai/resources/procedures/age-rating.md": "3506647866dd32fe6e952c552e24576294392c816e8d7c987ad593bc03903e25",
   "src/ai/resources/procedures/behavioral-analysis.md": "660930830a3326b0abff22ee7a10a99224ae5fef5b4d550ae9e99add33460cb5",
@@ -10,5 +10,5 @@
   "src/ai/resources/procedures/dependency-analysis.md": "4940b302f80bd4e41f95581c7eea63dcf6b63333a9e259c2019dd1738056274f",
   "src/ai/resources/procedures/general-analysis.md": "b457603f6df553a5acc3f1a4c763dc117b44624f7612604881fbd762158220c6",
   "src/ai/resources/procedures/network-access.md": "0ea60e0dfb490edbdccdf118974a269ae7f9650a7c9b4e5a737a260419a81860",
-  "src/ai/resources/procedures/secret-analysis.md": "797241e286bb4b27de3e4d491c8810a2a8fcf1e0cdec0ddac926499f76d0bd36"
+  "src/ai/resources/procedures/secret-analysis.md": "f7ccdb25fe33f9f97bc9d48fb0a06f8cc9b45348e84694743c294abe385b878b"
 }

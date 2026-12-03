@@ -137,7 +137,7 @@ test('localized unsupported procedure coverage is diagnosed without recovering t
     assert.equal(context.packageContentTransmissionAllowed, true);
     const fileRef = context.files[0]!.fileRef;
     const payload = JSON.stringify({ summary: 'Synthetic independent observation retained only for validation test.',
-      procedureAssessments: [{ procedureId: 'secret-analysis', state: 'addressed', rationale: 'A model claim with no supporting reference.', fileRefs: [], evidenceRefs: [] }],
+      procedureAssessments: [{ procedureId: 'secret-analysis', state: 'addressed', rationale: 'A model claim with no supporting reference.', fileRefs: [], evidenceRefs: [], deterministicFindingRefs: [] }],
       findings: [{ kind: 'contextual_interpretation', category: 'test', title: 'Referenced observation', severity: 'informational', confidence: 0.5,
         summary: 'A validly referenced observation.', justification: 'This observation has an existing file reference.', fileRefs: [fileRef], evidenceRefs: [], deterministicFindingRefs: [] }],
       behaviorAssessments: [], uncertainties: [], limitations: [], ageRating: { suggested: 'none', descriptors: [], justification: 'No rating is suggested.', confidence: 0 } });
@@ -146,7 +146,7 @@ test('localized unsupported procedure coverage is diagnosed without recovering t
     assert.equal(result.state, 'failed');
     assert.equal(result.failure, 'model_procedure_coverage_without_evidence');
     assert.deepEqual(result.validationDiagnostics, [{ rule: 'model_procedure_coverage_without_evidence', procedureId: 'secret-analysis',
-      declaredState: 'addressed', fileRefCount: 0, evidenceRefCount: 0 }]);
+      declaredState: 'addressed', fileRefCount: 0, evidenceRefCount: 0, deterministicFindingRefCount: 0 }]);
     assert.equal(result.findings.length, 0, 'current behavior fails closed rather than salvaging an independent observation');
     assert.deepEqual(result.deterministicResults.map(item => item.inspector), round.results.map(item => item.inspector));
     const observable = JSON.stringify({ result, request: provider.requests });
@@ -161,17 +161,17 @@ test('procedure reference diagnostics omit invented reference values and partial
   try {
     const round = await deterministic(fixture);
     const invented = JSON.stringify({ summary: 'A synthetic malformed procedure reference.', procedureAssessments: [{ procedureId: 'secret-analysis', state: 'addressed',
-      rationale: 'The reference value must not be copied into diagnostics.', fileRefs: ['file-99999'], evidenceRefs: [] }], findings: [], behaviorAssessments: [], uncertainties: [], limitations: [],
+      rationale: 'The reference value must not be copied into diagnostics.', fileRefs: ['file-99999'], evidenceRefs: [], deterministicFindingRefs: [] }], findings: [], behaviorAssessments: [], uncertainties: [], limitations: [],
       ageRating: { suggested: 'none', descriptors: [], justification: 'No rating.', confidence: 0 } });
     const rejected = await inspectWithGemini({ inspectionId: 'invented-procedure-ref', ingestion: fixture.ingestion, deterministicRound: round,
       provider: new MockProvider([{ text: invented, functionCalls: [] }]), configuration: config });
     assert.equal(rejected.failure, 'model_reference_not_found');
     assert.deepEqual(rejected.validationDiagnostics, [{ rule: 'procedure_reference_not_found', procedureId: 'secret-analysis',
-      declaredState: 'addressed', fileRefCount: 1, evidenceRefCount: 0 }]);
+      declaredState: 'addressed', fileRefCount: 1, evidenceRefCount: 0, deterministicFindingRefCount: 0 }]);
     assert.equal(JSON.stringify(rejected.validationDiagnostics).includes('file-99999'), false);
 
     const partial = JSON.stringify({ summary: 'Evidence is insufficient for the selected procedure.', procedureAssessments: [{ procedureId: 'secret-analysis', state: 'partial',
-      rationale: 'No package source was available for this procedure.', fileRefs: [], evidenceRefs: [] }], findings: [], behaviorAssessments: [], uncertainties: [], limitations: [],
+      rationale: 'No package source was available for this procedure.', fileRefs: [], evidenceRefs: [], deterministicFindingRefs: [] }], findings: [], behaviorAssessments: [], uncertainties: [], limitations: [],
       ageRating: { suggested: 'none', descriptors: [], justification: 'No rating.', confidence: 0 } });
     const accepted = await inspectWithGemini({ inspectionId: 'partial-procedure', ingestion: fixture.ingestion, deterministicRound: round,
       provider: new MockProvider([{ text: partial, functionCalls: [] }]), configuration: config });
@@ -180,6 +180,35 @@ test('procedure reference diagnostics omit invented reference values and partial
     assert.equal(accepted.context.procedures.find(item => item.id === 'secret-analysis')?.modelReportedCoverage, 'partial');
     assert.deepEqual(accepted.validationDiagnostics, []);
     assert.equal(accepted.institutionalSufficiency, 'not_assessed_by_hom004');
+  } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+});
+
+test('procedure assessment may cite an existing deterministic finding, while invented findings are rejected', async () => {
+  const fixture = await setup();
+  try {
+    const round = await deterministic(fixture);
+    round.results[0]!.findings.push({ kind: 'capability-reference', value: 'network', location: { path: 'manifest.json', line: 1 }, declared: true });
+    const context = buildAiContext({ inspectionId: 'procedure-deterministic-ref', ingestion: fixture.ingestion, round,
+      maxContextBytes: 384 * 1024, remoteProcessingAuthorized: true });
+    const findingRef = [...context.deterministicFindingRefs][0]!;
+    const payload = (reference: string) => JSON.stringify({ summary: 'The declaration is linked to an existing deterministic observation.',
+      procedureAssessments: [{ procedureId: 'capability-analysis', state: 'addressed', rationale: 'This declared capability finding is relevant to the procedure; the reference alone is not proof of relevance.',
+        fileRefs: [], evidenceRefs: [], deterministicFindingRefs: [reference] }], findings: [], behaviorAssessments: [], uncertainties: [], limitations: [],
+      ageRating: { suggested: 'none', descriptors: [], justification: 'No age rating is suggested.', confidence: 0 } });
+    const accepted = await inspectWithGemini({ inspectionId: 'procedure-deterministic-ref', ingestion: fixture.ingestion, deterministicRound: round,
+      provider: new MockProvider([{ text: payload(findingRef), functionCalls: [] }]), configuration: config });
+    assert.equal(accepted.contextualAnalysisCompleted, true);
+    assert.equal(accepted.context.procedures.find(item => item.id === 'capability-analysis')?.modelReportedCoverage, 'addressed');
+    assert.deepEqual(accepted.context.procedures.find(item => item.id === 'capability-analysis')?.deterministicFindingRefs, [findingRef]);
+    assert.equal(accepted.institutionalSufficiency, 'not_assessed_by_hom004', 'reference existence is not converted to institutional proof');
+    assert.equal(accepted.state, 'partial', 'other selected procedures without enough support remain incomplete');
+
+    const rejected = await inspectWithGemini({ inspectionId: 'procedure-deterministic-ref-invalid', ingestion: fixture.ingestion, deterministicRound: round,
+      provider: new MockProvider([{ text: payload('finding-gitleaks-9999'), functionCalls: [] }]), configuration: config });
+    assert.equal(rejected.failure, 'model_reference_not_found');
+    assert.deepEqual(rejected.validationDiagnostics, [{ rule: 'procedure_reference_not_found', procedureId: 'capability-analysis',
+      declaredState: 'addressed', fileRefCount: 0, evidenceRefCount: 0, deterministicFindingRefCount: 1 }]);
+    assert.equal(JSON.stringify(rejected.validationDiagnostics).includes('finding-gitleaks-9999'), false);
   } finally { await rm(fixture.directory, { recursive: true, force: true }); }
 });
 
@@ -245,8 +274,10 @@ test('complementary retrieval and scanner results preserve VLG authorization whi
     const base = await deterministic(fixture);
     const opaqueSecret = 'ZX_opaque_scanner_output_not_matched_by_common_patterns_90210';
     const privatePath = `private-${opaqueSecret}.js`;
+    const newlyDetectedSecret = 'QZ_newly_detected_secret_from_complementary_scan_334455';
     const files = new Map(base.validatedFiles);
-    files.set(privatePath, Buffer.from(`const marker = '${opaqueSecret}';\n${'// safe context\n'.repeat(2_000)}`));
+    files.set(privatePath, Buffer.from(`const marker = '${opaqueSecret}';\n${'// safe context\n'.repeat(2_000)}// retrieval-tail-sentinel\n`));
+    files.set('src/new-secret.js', Buffer.from('export const ordinaryValue = true;\n'));
     const gitleaks = { ...base.results[0]!, inspector: 'gitleaks' as const, status: 'partial' as const,
       findings: [{ kind: 'secret-indicator', value: opaqueSecret, location: { path: privatePath, line: 1 } }], coverage: { examined: 1, skipped: 0, basis: 'tool-reported' as const } };
     const round = { ...base, validatedFiles: files, results: [...base.results, gitleaks] } as LocalRound;
@@ -269,6 +300,7 @@ test('complementary retrieval and scanner results preserve VLG authorization whi
     assert.equal(retrievalRoundTrip.includes(privatePath), false);
     assert.match(retrievalRoundTrip, /REDACTED_GITLEAKS_MATCH/);
     assert.match(retrievalRoundTrip, /safe context/);
+    assert.match(retrievalRoundTrip, /retrieval-tail-sentinel/, 'bounded retrieval returns the complete file instead of silently slicing it');
     assert.equal(JSON.stringify(retrieveResult).includes(opaqueSecret), false);
 
     const scan: FunctionCall = { id: 'scan-private', name: 'request_complementary_analysis', args: {
@@ -278,12 +310,14 @@ test('complementary retrieval and scanner results preserve VLG authorization whi
       { text: validPayload, functionCalls: [] },
     ]);
     const scannerResult = { ...base.results[0]!, inspector: 'semgrep' as const, status: 'completed' as const,
-      findings: [{ kind: 'unsafe-indicator', value: opaqueSecret, location: { path: privatePath } }] };
+      findings: [{ kind: 'secret-indicator', value: newlyDetectedSecret, location: { path: 'src/new-secret.js' } }] };
     round.runAdditionalInspector = async () => scannerResult;
     const scanResult = await inspectWithGemini({ inspectionId: 'complementary-scan-privacy', ingestion: fixture.ingestion, deterministicRound: round, provider: scannerProvider, configuration: config });
-    const scanRoundTrip = JSON.stringify(scannerProvider.requests[1]);
+    const scanRoundTrip = JSON.stringify(scannerProvider.requests[1]?.contents.at(-1));
     assert.equal(scanRoundTrip.includes(opaqueSecret), false);
     assert.equal(scanRoundTrip.includes(privatePath), false);
+    assert.equal(scanRoundTrip.includes('src/new-secret.js'), false, 'a complementary secret finding also protects its path');
+    assert.equal(scanRoundTrip.includes(newlyDetectedSecret), false, 'newly identified secret values are masked before the result returns to the provider');
     assert.match(scanRoundTrip, /redacted secret indicator/);
     assert.equal(JSON.stringify(scanResult).includes(opaqueSecret), false);
     assert.equal(JSON.stringify(scanResult).includes(privatePath), false);
@@ -312,13 +346,14 @@ test('provider-specific context overflow is an explicit failed result and never 
     let generated = false;
     const provider: GeminiProvider = { providerId: 'ollama', modelId: 'test-model', institutionalEligible: false,
       async countTokens() { throw new Error('provider_context_exceeded'); }, async generate() { generated = true; return { text: validPayload, functionCalls: [] }; } };
-    const result = await inspectWithGemini({ inspectionId: 'provider-context-overflow', ingestion: fixture.ingestion, deterministicRound: round, provider, configuration: { ...config, remoteProcessingAuthorized: false } });
+    const result = await inspectWithGemini({ inspectionId: 'provider-context-overflow', ingestion: fixture.ingestion, deterministicRound: round, provider, configuration: { ...config, remoteProcessingAuthorized: true } });
     assert.equal(result.state, 'failed');
     assert.equal(result.failure, 'provider_context_exceeded');
     assert.equal(generated, false);
-    assert.equal(result.context.remoteProcessingAuthorized, false);
+    assert.equal(result.context.remoteProcessingAuthorized, true);
     assert.equal(result.context.processingMode, 'local');
-    assert.equal(result.context.packageContentTransmissionAllowed, true);
+    assert.equal(result.context.packageContentProcessingAllowed, true);
+    assert.equal(result.context.packageContentTransmissionAllowed, false);
     assert.ok(result.deterministicResults.length > 0, 'HOM-003 results remain available when the provider window is too small');
   } finally { await rm(fixture.directory, { recursive: true, force: true }); }
 });
@@ -384,6 +419,76 @@ test('authorized VLG source is provided with Gitleaks partial while preserving c
     const sourceRecord = context.files.find(file => context.fileByRef.get(file.fileRef)?.path === 'src/secret-flow.js')!;
     assert.equal(sourceRecord.path, '[REDACTED_GITLEAKS_PATH]');
     assert.equal(context.fileByRef.get(sourceRecord.fileRef)!.bytes.toString().includes(opaqueSecret), true, 'quarantine-backed source bytes remain unchanged');
+  } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+});
+
+test('Gitleaks findings without a line redact the flagged file and repeated values across package fields without mutating quarantine', async () => {
+  const fixture = await setup();
+  try {
+    const base = await deterministic(fixture);
+    const repeatedSecret = '4de892710cb1e6a35d9f0482b7c61e3a';
+    const originalSource = Buffer.from(`export const credential = '${repeatedSecret}';\nexport const behavior = sendCredential(credential);\n`);
+    const files = new Map(base.validatedFiles);
+    files.set('src/flagged.js', originalSource);
+    files.set(`src/${repeatedSecret}.js`, Buffer.from('export const marker = true;'));
+    files.set('src/copy.js', Buffer.from(`export const copied = '${repeatedSecret}';\nexport function useIt() { return copied; }\n`));
+    files.set('manifest.json', Buffer.from(JSON.stringify({ title: 'Synthetic', capabilities: ['network'], metadata: { label: repeatedSecret, [repeatedSecret]: 'metadata-value' } })));
+    const gitleaks = { ...base.results[0]!, inspector: 'gitleaks' as const, status: 'partial' as const,
+      findings: [{ kind: 'secret-indicator', value: 'secret detected', location: { path: 'src/flagged.js' } }],
+      coverage: { examined: 0, skipped: 1, basis: 'unknown' as const } };
+    const round = { ...base, validatedFiles: files, results: [...base.results, gitleaks] } as LocalRound;
+    const beforeBytes = Buffer.from(originalSource);
+    const context = buildAiContext({ inspectionId: 'secret-without-line', ingestion: fixture.ingestion, round, maxContextBytes: 384 * 1024, remoteProcessingAuthorized: true });
+    assert.equal(context.packageContentTransmissionAllowed, true);
+    const flaggedFile = context.files.find(file => context.fileByRef.get(file.fileRef)?.path === 'src/flagged.js')!;
+    assert.equal(context.fileByRef.get(flaggedFile.fileRef)!.redactedText, '[REDACTED_GITLEAKS_MATCH]');
+    const sent = context.json;
+    const findLeakPath = (value: unknown, fragment: string, location = '$'): string | null => {
+      if (typeof value === 'string') return value.includes(fragment) ? location : null;
+      if (Array.isArray(value)) return value.map((item, index) => findLeakPath(item, fragment, `${location}[${index}]`)).find(Boolean) ?? null;
+      if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) {
+        if (key.includes(fragment)) return `${location}.<key>`;
+        const nested = findLeakPath(item, fragment, `${location}.${key}`); if (nested) return nested;
+      }
+      return null;
+    };
+    for (let start = 0; start < repeatedSecret.length; start++) for (let end = start + 8; end <= repeatedSecret.length; end++) {
+      const fragment = repeatedSecret.slice(start, end);
+      assert.equal(sent.includes(fragment), false, `identified secret fragment at offsets ${start}:${end} escaped at ${findLeakPath(JSON.parse(sent), fragment) ?? 'unknown location'}`);
+    }
+    assert.match(sent, /export function useIt\(\)/, 'unaffected functional code remains available');
+    assert.match(sent, /REDACTED_GITLEAKS_MATCH/);
+    assert.equal(files.get('src/flagged.js')!.equals(beforeBytes), true, 'validated package bytes are unchanged');
+    assert.deepEqual(await readFile(join(fixture.directory, fixture.ingestion.receipt.quarantineId)), fixture.bytes, 'original quarantined VLG bytes remain intact');
+  } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+});
+
+test('pre-context failure still masks Gitleaks values echoed in normalized deterministic results', async () => {
+  const fixture = await setup();
+  try {
+    const base = await deterministic(fixture);
+    const secret = 'ZX_pre_context_failure_secret_echo_556677';
+    const flagged = Buffer.from(`const credential = '${secret}';\n`);
+    const files = new Map(base.validatedFiles);
+    files.set('src/flagged-before-context.js', flagged);
+    files.set('src/repeated-value.js', Buffer.from('export const value = true;'));
+    files.set('manifest.json', Buffer.from(JSON.stringify({ metadata: 'x'.repeat(40_000) })));
+    const gitleaks: InspectorResult = { ...base.results[0]!, inspector: 'gitleaks', status: 'partial',
+      findings: [{ kind: 'secret-indicator', value: 'redacted by scanner adapter', location: { path: 'src/flagged-before-context.js' } }] };
+    const echo: InspectorResult = { ...base.results[0]!, inspector: 'semgrep', status: 'partial',
+      findings: [{ kind: 'synthetic-observation', value: `copied ${secret}`, location: { path: 'src/repeated-value.js' } }] };
+    const round = { ...base, validatedFiles: files, results: [...base.results, gitleaks, echo] } as LocalRound;
+    const provider = new MockProvider([{ text: validPayload, functionCalls: [] }]);
+    const result = await inspectWithGemini({ inspectionId: 'pre-context-sanitization', ingestion: fixture.ingestion, deterministicRound: round, provider,
+      configuration: { ...config, maxContextBytes: 16_384 } });
+    assert.equal(result.failure, 'hom004_context_metadata_exceeds_budget');
+    assert.equal(provider.requests.length, 0, 'context construction fails before any provider call');
+    const serialized = JSON.stringify(result);
+    assert.equal(serialized.includes(secret), false);
+    assert.equal(serialized.includes(secret.slice(0, 8)), false);
+    assert.equal(result.deterministicResults.find(item => item.inspector === 'gitleaks')?.findings[0]?.value, '[redacted secret indicator]');
+    assert.equal(files.get('src/flagged-before-context.js')?.equals(flagged), true, 'local input remains unchanged');
+    assert.deepEqual(await readFile(join(fixture.directory, fixture.ingestion.receipt.quarantineId)), fixture.bytes);
   } finally { await rm(fixture.directory, { recursive: true, force: true }); }
 });
 
@@ -675,7 +780,8 @@ test('integrated acceptance separates Gitleaks execution, detection, coverage an
     coverage: { examined: 0, skipped: 0, basis: 'unknown' }, limitations: ['tool_does_not_report_complete_file_coverage'],
     findingCount: 1, evidence: [], configurationSha256: 'a'.repeat(64), rulesSha256: 'b'.repeat(64) };
   report.privacy.gitleaksState = 'partial'; report.privacy.gitleaksFindings = 1; report.privacy.gitleaksExpectedSecretDetected = true;
-  report.privacy.remoteProcessingAuthorized = true; report.privacy.packageContentTransmissionAllowed = true;
+  report.privacy.remoteProcessingAuthorized = true; report.privacy.processingMode = 'remote';
+  report.privacy.packageContentProcessingAllowed = true; report.privacy.packageContentTransmissionAllowed = true;
   report.privacy.includedFiles = 3; report.privacy.redactedFiles = 1; report.privacy.omittedFiles = 3;
   report.privacy.fragmentGate = 'passed'; report.privacy.secretFragmentsObserved = 0;
   updateIntegratedAcceptance(report);
@@ -710,6 +816,13 @@ test('integrated acceptance separates Gitleaks execution, detection, coverage an
   updateIntegratedAcceptance(report);
   assert.equal(state('authorized_vlg_content_sanitized_before_transmission'), 'not_satisfied', 'operator authorization is independently required');
   report.privacy.remoteProcessingAuthorized = true;
+  report.privacy.processingMode = 'local';
+  updateIntegratedAcceptance(report);
+  assert.equal(state('authorized_vlg_content_sanitized_before_transmission'), 'not_satisfied', 'local processing is not evidence of remote transmission authorization');
+  report.privacy.processingMode = 'remote'; report.privacy.packageContentProcessingAllowed = false;
+  updateIntegratedAcceptance(report);
+  assert.equal(state('authorized_vlg_content_sanitized_before_transmission'), 'not_satisfied', 'transmission also requires package processing to have been permitted');
+  report.privacy.packageContentProcessingAllowed = true;
 
   report.inspectors.gitleaks = { ...report.inspectors.gitleaks, state: 'failed' };
   updateIntegratedAcceptance(report);
@@ -837,6 +950,8 @@ test('opt-in real Vertex/HOM-003 test is disabled unless operator selects it and
           let fragmentFound = false;
           for (let start = 0; start < token.length && !fragmentFound; start++) for (let end = start + 8; end <= token.length; end++) if (serialized.includes(token.slice(start, end))) { fragmentFound = true; break; }
           report.privacy.remoteProcessingAuthorized = context.remoteProcessingAuthorized;
+          report.privacy.processingMode = context.processingMode;
+          report.privacy.packageContentProcessingAllowed = context.packageContentProcessingAllowed;
           report.privacy.packageContentTransmissionAllowed = context.packageContentTransmissionAllowed;
           report.privacy.includedFiles = context.files.filter(file => file.contentIncluded).length;
           report.privacy.redactedFiles = context.redactedFiles;
@@ -864,7 +979,8 @@ test('opt-in real Vertex/HOM-003 test is disabled unless operator selects it and
             const findingsValid = analysis.findings.every(item => item.locations.every(location => fileExists(location.fileRef)) &&
               item.evidenceRefs.every(ref => context.evidenceRefs.has(ref)) && item.deterministicFindingRefs.every(ref => context.deterministicFindingRefs.has(ref)));
             const behaviorsValid = analysis.behaviorAssessments.every(item => item.fileRefs.every(fileExists) && item.evidenceRefs.every(ref => context.evidenceRefs.has(ref)));
-            const proceduresValid = analysis.context.procedures.every(item => item.fileRefs.every(fileExists) && item.evidenceRefs.every(ref => context.evidenceRefs.has(ref)));
+            const proceduresValid = analysis.context.procedures.every(item => item.fileRefs.every(fileExists) && item.evidenceRefs.every(ref => context.evidenceRefs.has(ref)) &&
+              item.deterministicFindingRefs.every(ref => context.deterministicFindingRefs.has(ref)));
             report.hom004.referencesValid = findingsValid && behaviorsValid && proceduresValid;
           } else if (analysis.failure && /^(?:model_reference|model_finding_without_verifiable_reference|model_location_reference|model_concern_without_verifiable_reference|model_procedure_assessment|model_procedure_coverage)/.test(analysis.failure)) {
             report.hom004.referencesValid = false;
@@ -921,6 +1037,7 @@ test('opt-in real Vertex/HOM-003 test is disabled unless operator selects it and
       assert.ok(Array.isArray(procedure.fileRefs) && Array.isArray(procedure.evidenceRefs));
       assert.ok(procedure.fileRefs.every(ref => sanitizedContext.files.some(file => file.fileRef === ref)));
       assert.ok(procedure.evidenceRefs.every(ref => sanitizedContext.evidenceRefs.has(ref)));
+      assert.ok(procedure.deterministicFindingRefs.every(ref => sanitizedContext.deterministicFindingRefs.has(ref)));
     }
     for (const finding of result.contextualAnalysis.findings) {
       assert.ok(finding.locations.every(location => sanitizedContext.files.some(file => file.fileRef === location.fileRef)));

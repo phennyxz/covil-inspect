@@ -16,7 +16,7 @@ export interface ProcedureDecision { id: string; version: string; applicability:
 export interface ProcedurePlan { catalogVersion: string; instructionsVersion: string; instructionsSha256: string; instructions: string; procedures: Array<ProcedureDecision & { content?: string }>; groups: Array<{ id: string; procedureIds: string[] }> }
 
 export function loadInstitutionalInstructions(): { version: string; sha256: string; content: string } {
-  return { version: 'covil-ai-inspector-instructions/1.0', sha256: sha256(institutionalInstructions), content: institutionalInstructions };
+  return { version: 'covil-ai-inspector-instructions/1.1', sha256: sha256(institutionalInstructions), content: institutionalInstructions };
 }
 
 export function selectProcedures(round: LocalRound): ProcedurePlan {
@@ -44,7 +44,7 @@ export function selectProcedures(round: LocalRound): ProcedurePlan {
       reason: reasons.get(item.id) ?? (item.id === 'network-access' ? 'no_network_signal_in_available_inputs' : item.id === 'dependency-analysis' ? 'no_dependency_inventory_or_coverage' : 'no_source_code_available'),
       sha256: sha256(item.content), groupId: include ? groupId : null, ...(include ? { content: item.content } : {}) };
   });
-  return { catalogVersion: manifest.catalogVersion, instructionsVersion: 'covil-ai-inspector-instructions/1.0', instructionsSha256: sha256(institutionalInstructions),
+  return { catalogVersion: manifest.catalogVersion, instructionsVersion: 'covil-ai-inspector-instructions/1.1', instructionsSha256: sha256(institutionalInstructions),
     instructions: institutionalInstructions, procedures, groups: [{ id: groupId, procedureIds: procedures.filter(item => item.state === 'selected').map(item => item.id) }] };
 }
 
