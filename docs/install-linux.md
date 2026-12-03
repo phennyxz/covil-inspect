@@ -10,6 +10,10 @@
 
 As ferramentas ClamAV, YARA, OSV-Scanner, Gitleaks, Retire.js, Semgrep e o runtime Node têm licenças e origens próprias. Consulte os artefatos oficiais/gerenciador da distribuição e as notas de dependências antes de instalar. O script existente `scripts/install-dependencies.sh` é planejamento por padrão; só instala com `--apply`, e algumas ferramentas dependem de privilégio administrativo. A interface não chama esse instalador.
 
+## Configuração integrada
+
+Em um checkout confiável, execute `bash scripts/setup-local.sh` para visualizar o plano e `bash scripts/setup-local.sh --apply` para preparar dependências npm, build, seis inspetores, bases e aplicativo. Execute como usuário comum; os instaladores individuais podem solicitar sudo. Não altera fontes APT nem atualiza feeds existentes explicitamente. Se uma etapa de provisionamento falhar, o aplicativo anterior permanece instalado; alterações já feitas nas dependências e bases não são revertidas. ClamAV requer bases FreshClam disponíveis e Semgrep requer Python 3.12 em x86_64. Versões incompatíveis são recusadas pelos instaladores existentes. O diagnóstico final não certifica operação real.
+
 ## Preparar e instalar
 
 Em um checkout autenticado e revisado:
