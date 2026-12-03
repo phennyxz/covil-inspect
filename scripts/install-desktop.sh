@@ -33,7 +33,7 @@ trap '[[ -z "$stage" ]] || rm -rf -- "$stage"' EXIT
 cp -a -- "$ROOT_DIR/dist" "$ROOT_DIR/node_modules" "$ROOT_DIR/package.json" "$stage/"
 cp -a -- "$ROOT_DIR/docs" "$stage/docs"
 mkdir -m 0755 "$stage/scripts"
-cp -- "$ROOT_DIR/scripts/check-dependencies.sh" "$stage/scripts/check-dependencies.sh"
+cp -- "$ROOT_DIR/scripts/check-dependencies.sh" "$ROOT_DIR/scripts/scanner-data-config.sh" "$ROOT_DIR/scripts/scanner-data-utils.py" "$stage/scripts/"
 printf '#!/usr/bin/env bash\nset -euo pipefail\nexec node %q/dist/src/operator/cli.js "$@"\n' "$APP_DIR" > "$stage/covil-inspect"
 chmod 0755 "$stage/covil-inspect"
 backup=$(mktemp -d "$HOME/.local/opt/.covil-inspect-backup.XXXXXX")
