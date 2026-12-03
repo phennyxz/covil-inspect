@@ -39,17 +39,6 @@ function withSyntheticResults(round: LocalRound, status: InspectorResult['status
   return { ...round, results };
 }
 
-function completeSyntheticCoverageRound(round: LocalRound): LocalRound {
-  const ids: InspectorId[] = ['clamav', 'yara', 'osv-scanner', 'gitleaks', 'retirejs', 'semgrep', 'covil-ast', 'text'];
-  const results = ids.map(inspector => {
-    const existing = round.results.find(item => item.inspector === inspector);
-    const evidence = round.evidenceStore.put(Buffer.from(`complete synthetic ${inspector} evidence`), 'text/plain');
-    return { ...(existing ?? { inspector, version: 'test-1.0', inputSha256: round.objectSha256, configurationSha256: sha(`${inspector}:config`), rulesSha256: sha(`${inspector}:rules`), observedAt: fixedTime, durationMs: 1, findings: [], limitations: [] }),
-      status: 'completed' as const, coverage: { examined: Math.max(1, existing?.coverage.examined ?? 0), skipped: 0, basis: 'tool-reported' as const }, evidence: [evidence] };
-  });
-  return { ...round, results } as LocalRound;
-}
-
 class MockProvider implements AiProvider {
   readonly providerId = 'vertex-ai' as const;
   constructor(private readonly payload?: string, private readonly onCall?: () => void) {}
@@ -102,6 +91,40 @@ test('a confirmed undeclared literal COVIL capability rejects despite incomplete
     assert.equal(opinion.analysisStatus, 'partial');
     assert.equal(opinion.requirements.find(row => row.ruleId === 'HOM5-003-CAPABILITY-DECLARATION')?.state, 'violation_confirmed');
     assert.ok(opinion.findings.some(row => row.kind === 'capability-reference' && row.declared === false));
+  } finally { await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test('capability rejection requires an inventory-linked AST finding and survives unrelated evidence corruption', async () => {
+  const f = await fixture('CTRL-012');
+  try {
+    const withEvidence = withSyntheticResults(f.round);
+    const round = { ...withEvidence, results: withEvidence.results.map(result => result.inspector === 'covil-ast' ? { ...result, evidence: [] } : result) };
+    round.evidenceStore.clear();
+    const opinion = consolidateOpinion({ inspectionId: round.inspectionId!, ingestion: f.ingestion, deterministicRound: round, generatedAt: fixedTime });
+    assert.equal(opinion.stages.hom003.evidenceIntegrity, 'failed');
+    assert.equal(opinion.verdict, 'rejected');
+    assert.equal(opinion.requirements.find(row => row.ruleId === 'HOM5-003-CAPABILITY-DECLARATION')?.state, 'violation_confirmed');
+  } finally { await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test('tampered AST source linkage or unreproduced capability finding cannot cause automatic rejection', async () => {
+  const f = await fixture('CTRL-012');
+  try {
+    const original = f.round.validatedFiles.keys().next().value as string;
+    const changedFiles = new Map(f.round.validatedFiles);
+    changedFiles.set(original, Buffer.from('modified outside signed inventory'));
+    const tamperedSource = { ...f.round, validatedFiles: changedFiles };
+    const sourceOpinion = consolidateOpinion({ inspectionId: f.round.inspectionId!, ingestion: f.ingestion, deterministicRound: tamperedSource, generatedAt: fixedTime });
+    assert.notEqual(sourceOpinion.requirements.find(row => row.ruleId === 'HOM5-003-CAPABILITY-DECLARATION')?.state, 'violation_confirmed');
+    assert.equal(sourceOpinion.verdict, 'undetermined');
+
+    const ast = f.round.results.find(result => result.inspector === 'covil-ast')!;
+    const forged = { ...f.round, results: f.round.results.map(result => result.inspector === 'covil-ast'
+      ? { ...result, findings: [{ kind: 'capability-reference', value: 'covil.fake.control', declared: false, location: { path: original, line: 1, column: 1 } }] } : result) };
+    assert.notDeepEqual(ast.findings, forged.results.find(result => result.inspector === 'covil-ast')!.findings);
+    const findingOpinion = consolidateOpinion({ inspectionId: f.round.inspectionId!, ingestion: f.ingestion, deterministicRound: forged, generatedAt: fixedTime });
+    assert.notEqual(findingOpinion.requirements.find(row => row.ruleId === 'HOM5-003-CAPABILITY-DECLARATION')?.state, 'violation_confirmed');
+    assert.equal(findingOpinion.verdict, 'undetermined');
   } finally { await rm(f.directory, { recursive: true, force: true }); }
 });
 
@@ -260,62 +283,39 @@ test('decision precedence exposes all four verdict states without risk scoring',
   assert.equal(resolveOpinionVerdict([{ applicable: true, state: 'insufficient' }], true), 'undetermined');
   assert.equal(resolveOpinionVerdict([{ applicable: true, state: 'satisfied' }], true), 'review_required');
   assert.equal(resolveOpinionVerdict([{ applicable: true, state: 'satisfied' }, { applicable: false, state: 'not_applicable' }], false), 'approved');
+  assert.equal(resolveOpinionVerdict([{ applicable: true, state: 'reviewable' }], true), 'review_required');
+  assert.equal(resolveOpinionVerdict([{ applicable: true, state: 'reviewable' }], false), 'undetermined');
   assert.equal(resolveOpinionVerdict([{ applicable: true, state: 'not_applicable' }], false), 'undetermined');
   assert.equal(resolveOpinionVerdict([], false), 'undetermined');
 });
 
-test('traceable unresolved contextual issue can produce review_required only after applicable mandatory requirements are demonstrated', async () => {
+test('aggregate scanner counts do not establish per-file coverage even when they equal inventory counts', async () => {
   const f = await fixture();
   try {
-    const round = completeSyntheticCoverageRound(f.round);
-    const config = { project: 'synthetic-project', location: 'global', model: DEFAULT_GEMINI_MODEL, remoteProcessingAuthorized: true };
-    const context = buildAiContext({ inspectionId: round.inspectionId!, ingestion: f.ingestion, round, maxContextBytes: 384 * 1024, remoteProcessingAuthorized: true });
-    const domainMap: Record<string, InspectorId[]> = {
-      'general-analysis': ['clamav', 'yara', 'osv-scanner', 'gitleaks', 'retirejs', 'semgrep', 'covil-ast'],
-      'data-flow': ['covil-ast', 'semgrep'], 'network-access': ['semgrep'], 'capability-analysis': ['covil-ast'],
-      'code-obfuscation': ['semgrep', 'covil-ast'], 'behavioral-analysis': ['semgrep', 'covil-ast'],
-      'dependency-analysis': ['osv-scanner', 'retirejs'], 'secret-analysis': ['gitleaks'], 'age-rating': ['text'],
-      consolidation: ['clamav', 'yara', 'osv-scanner', 'gitleaks', 'retirejs', 'semgrep', 'covil-ast'],
-    };
-    const procedures = context.procedurePlan.procedures.filter(row => row.state === 'selected').map(row => ({ procedureId: row.id, state: 'addressed', rationale: 'Synthetic procedure output with correlated deterministic evidence.', fileRefs: [],
-      evidenceRefs: (domainMap[row.id] ?? []).map(id => `evidence-${id}-0001`), deterministicFindingRefs: [] }));
-    const payload = JSON.stringify({ summary: 'A bounded unresolved contextual question remains.', findings: [{ kind: 'unconfirmed_hypothesis', category: 'behavior', title: 'Unresolved synthetic question', severity: 'unknown', confidence: 0.2, summary: 'A behavior may warrant distributor review.', justification: 'This is an unconfirmed synthetic hypothesis.', fileRefs: [], evidenceRefs: ['evidence-covil-ast-0001'], deterministicFindingRefs: [] }],
-      behaviorAssessments: [], procedureAssessments: procedures, uncertainties: ['The behavior remains unconfirmed.'], limitations: [], ageRating: { suggested: 'none', descriptors: [], justification: 'No rating established.', confidence: 0 } });
-    const contextual = await inspectWithGemini({ inspectionId: round.inspectionId!, ingestion: f.ingestion, deterministicRound: round, provider: new MockProvider(payload), configuration: config });
-    const opinion = consolidateOpinion({ inspectionId: round.inspectionId!, ingestion: f.ingestion, deterministicRound: round, contextualAnalysis: contextual, generatedAt: fixedTime });
-    assert.equal(opinion.verdict, 'review_required', JSON.stringify({ contextual: contextual.state, procedures: opinion.stages.hom004.procedureCoverage, unmet: opinion.requirements.filter(row => row.applicable && row.state === 'insufficient').map(row => [row.ruleId, row.rationaleCode, row.limitations]) }));
-    assert.equal(opinion.analysisStatus, 'partial');
-    assert.ok(opinion.humanReviewQuestions.some(item => item.rationaleCode === 'traceable_unconfirmed_contextual_hypothesis_for_operator_review'));
-    assert.equal(opinion.requirements.find(item => item.ruleId === 'HOM5-004-CONTEXTUAL-SUBSIDIES')?.state, 'satisfied');
+    const synthetic = withSyntheticResults(f.round, 'completed', 'tool-reported');
+    const count = synthetic.validatedFiles.size;
+    const round = { ...synthetic, results: synthetic.results.map(result => ({ ...result, coverage: { ...result.coverage, examined: count, skipped: 0 } })) };
+    const opinion = consolidateOpinion({ inspectionId: round.inspectionId!, ingestion: f.ingestion, deterministicRound: round, generatedAt: fixedTime });
+    assert.equal(opinion.coverage.completeForSecurity, false);
+    assert.ok(opinion.stages.hom003.inspectors.filter(row => opinion.coverage.requiredInspectorIds.includes(row.id)).every(row => row.coverageProof === 'aggregate_only'));
+    assert.ok(opinion.coverage.unresolvedRequiredInspectorIds.length > 0);
+    assert.equal(opinion.verdict, 'undetermined');
   } finally { await rm(f.directory, { recursive: true, force: true }); }
 });
 
-test('approved is possible only with synthetic complete applicable coverage, bound contextual output, and no unmet mandatory requirement', async () => {
+test('addressed but unverified procedures remain insufficient despite existing references and completed aggregate results', async () => {
   const f = await fixture();
   try {
-    const round = completeSyntheticCoverageRound(f.round);
+    const round = withSyntheticResults(f.round, 'completed', 'tool-reported');
     const context = buildAiContext({ inspectionId: round.inspectionId!, ingestion: f.ingestion, round, maxContextBytes: 384 * 1024, remoteProcessingAuthorized: true });
-    const domainMap: Record<string, InspectorId[]> = {
-      'general-analysis': ['clamav', 'yara', 'osv-scanner', 'gitleaks', 'retirejs', 'semgrep', 'covil-ast'],
-      'data-flow': ['covil-ast', 'semgrep'], 'network-access': ['semgrep'], 'capability-analysis': ['covil-ast'],
-      'code-obfuscation': ['semgrep', 'covil-ast'], 'behavioral-analysis': ['semgrep', 'covil-ast'],
-      'dependency-analysis': ['osv-scanner', 'retirejs'], 'secret-analysis': ['gitleaks'], 'age-rating': ['text'],
-      consolidation: ['clamav', 'yara', 'osv-scanner', 'gitleaks', 'retirejs', 'semgrep', 'covil-ast'],
-    };
-    const procedures = context.procedurePlan.procedures.filter(row => row.state === 'selected').map(row => ({ procedureId: row.id, state: 'addressed', rationale: 'Synthetic procedure output with domain references.', fileRefs: [],
-      evidenceRefs: (domainMap[row.id] ?? []).map(id => `evidence-${id}-0001`), deterministicFindingRefs: [] }));
-    const fileRef = context.files[0]!.fileRef;
-    const payload = JSON.stringify({ summary: 'Synthetic contextual interpretation with traceable input.',
-      findings: [{ kind: 'contextual_interpretation', category: 'behavior', title: 'Bound synthetic observation', severity: 'informational', confidence: 0.5,
-        summary: 'A benign synthetic behavior is described.', justification: 'This synthetic observation references an existing file and evidence.', fileRefs: [fileRef], evidenceRefs: ['evidence-covil-ast-0001'], deterministicFindingRefs: [] }],
-      behaviorAssessments: [], procedureAssessments: procedures, uncertainties: [], limitations: [],
-      ageRating: { suggested: 'none', descriptors: [], justification: 'No rating established.', confidence: 0 } });
+    const procedures = context.procedurePlan.procedures.filter(row => row.state === 'selected').map(row => ({ procedureId: row.id, state: 'addressed', rationale: 'Synthetic declared coverage.', fileRefs: [], evidenceRefs: ['evidence-covil-ast-0001'], deterministicFindingRefs: [] }));
+    const payload = JSON.stringify({ summary: 'Synthetic output.', findings: [], behaviorAssessments: [], procedureAssessments: procedures, uncertainties: [], limitations: [], ageRating: { suggested: 'none', descriptors: [], justification: 'No rating established.', confidence: 0 } });
     const contextual = await validHom004(f.ingestion, round, payload);
     const opinion = consolidateOpinion({ inspectionId: round.inspectionId!, ingestion: f.ingestion, deterministicRound: round, contextualAnalysis: contextual, generatedAt: fixedTime });
-    assert.equal(opinion.verdict, 'approved');
-    assert.equal(opinion.analysisStatus, 'partial');
-    assert.ok(opinion.requirements.filter(row => row.applicable).every(row => row.state === 'satisfied'));
-    assert.equal(opinion.ageRating.state, 'not_established');
+    assert.equal(opinion.verdict, 'undetermined');
+    assert.ok(opinion.stages.hom004.procedureCoverage.filter(row => row.applicability === 'mandatory' || row.applicability === 'conditional_selected').every(row => row.declared === 'addressed' && row.validation === 'unverified'));
+    assert.equal(opinion.requirements.find(row => row.ruleId === 'HOM5-004-CONTEXTUAL-SUBSIDIES')?.state, 'insufficient');
+    assert.notEqual(opinion.verdict, 'approved');
   } finally { await rm(f.directory, { recursive: true, force: true }); }
 });
 

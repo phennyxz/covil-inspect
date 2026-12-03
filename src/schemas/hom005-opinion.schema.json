@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://covil.local/schemas/hom005-opinion-1.0.json",
+  "$id": "https://covil.local/schemas/hom005-opinion-1.1.json",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -29,7 +29,7 @@
   ],
   "properties": {
     "schemaVersion": {
-      "const": "covil.hom005.opinion/1.0"
+      "const": "covil.hom005.opinion/1.1"
     },
     "inspectionId": {
       "type": "string",
@@ -52,7 +52,7 @@
       ],
       "properties": {
         "id": {
-          "const": "covil-inspection-policy/1.1"
+          "const": "covil-inspection-policy/1.2"
         },
         "sha256": {
           "$ref": "#/$defs/hash"
@@ -299,6 +299,7 @@
                   "observedAt",
                   "durationMs",
                   "coverage",
+                  "coverageProof",
                   "findingCount",
                   "limitations",
                   "evidenceRefs"
@@ -382,6 +383,13 @@
                       {
                         "type": "null"
                       }
+                    ]
+                  },
+                  "coverageProof": {
+                    "enum": [
+                      "per_file_verified",
+                      "aggregate_only",
+                      "unavailable"
                     ]
                   },
                   "findingCount": {

@@ -8,31 +8,34 @@ import type { IngestionResult } from './ingest.js';
 import type { Hom004AnalysisResult } from './ai/contracts.js';
 import { sanitizePackageDerivedText } from './ai/context.js';
 import { isHom004AnalysisResult } from './ai/inspector.js';
+import { analyzeCapabilities, AST_RULES_SHA256, LOCAL_CONFIG_SHA256 } from './deterministic/local-analysis.js';
+import { strictJson, validateSdp } from './sdp.js';
+import { validateVlg } from './vlg.js';
 
-export const HOM005_SCHEMA_VERSION = 'covil.hom005.opinion/1.0';
-export const HOM005_POLICY_ID = 'covil-inspection-policy/1.1';
+export const HOM005_SCHEMA_VERSION = 'covil.hom005.opinion/1.1';
+export const HOM005_POLICY_ID = 'covil-inspection-policy/1.2';
 
 export const HOM005_RULES = Object.freeze([
   { id: 'HOM5-002-STRUCTURE', version: '1.0', source: 'HOM-002', mandatory: true },
   { id: 'HOM5-002-SIGNATURE-CA', version: '1.0', source: 'HOM-002', mandatory: true },
-  { id: 'HOM5-003-CAPABILITY-DECLARATION', version: '1.0', source: 'HOM-003/covil-ast', mandatory: true },
+  { id: 'HOM5-003-CAPABILITY-DECLARATION', version: '1.1', source: 'HOM-002/HOM-003/covil-ast', mandatory: true },
   { id: 'HOM5-SOURCE-LINKAGE', version: '1.0', source: 'HOM-002/HOM-003/HOM-004', mandatory: true },
   { id: 'HOM5-EVIDENCE-INTEGRITY', version: '1.0', source: 'HOM-003/evidence-store', mandatory: true },
-  { id: 'HOM5-003-COVERAGE-CLAMAV', version: '1.0', source: 'HOM-003/clamav', mandatory: true },
-  { id: 'HOM5-003-COVERAGE-YARA', version: '1.0', source: 'HOM-003/yara', mandatory: true },
-  { id: 'HOM5-003-COVERAGE-OSV', version: '1.0', source: 'HOM-003/osv-scanner', mandatory: true },
-  { id: 'HOM5-003-COVERAGE-GITLEAKS', version: '1.0', source: 'HOM-003/gitleaks', mandatory: true },
-  { id: 'HOM5-003-COVERAGE-RETIRE', version: '1.0', source: 'HOM-003/retirejs', mandatory: true },
-  { id: 'HOM5-003-COVERAGE-SEMGREP', version: '1.0', source: 'HOM-003/semgrep', mandatory: true },
-  { id: 'HOM5-003-COVERAGE-AST', version: '1.0', source: 'HOM-003/covil-ast', mandatory: true },
+  { id: 'HOM5-003-COVERAGE-CLAMAV', version: '1.1', source: 'HOM-003/clamav', mandatory: true },
+  { id: 'HOM5-003-COVERAGE-YARA', version: '1.1', source: 'HOM-003/yara', mandatory: true },
+  { id: 'HOM5-003-COVERAGE-OSV', version: '1.1', source: 'HOM-003/osv-scanner', mandatory: true },
+  { id: 'HOM5-003-COVERAGE-GITLEAKS', version: '1.1', source: 'HOM-003/gitleaks', mandatory: true },
+  { id: 'HOM5-003-COVERAGE-RETIRE', version: '1.1', source: 'HOM-003/retirejs', mandatory: true },
+  { id: 'HOM5-003-COVERAGE-SEMGREP', version: '1.1', source: 'HOM-003/semgrep', mandatory: true },
+  { id: 'HOM5-003-COVERAGE-AST', version: '1.1', source: 'HOM-003/covil-ast', mandatory: true },
   { id: 'HOM5-003-AGE-INDICATORS', version: '1.0', source: 'HOM-003/text', mandatory: false },
-  { id: 'HOM5-004-CONTEXTUAL-SUBSIDIES', version: '1.0', source: 'HOM-004', mandatory: true },
+  { id: 'HOM5-004-CONTEXTUAL-SUBSIDIES', version: '1.1', source: 'HOM-004', mandatory: true },
   { id: 'HOM5-004-AGE-RATING', version: '1.0', source: 'HOM-004/HOM-003/text', mandatory: false },
   { id: 'HOM5-REVIEW-ELIGIBILITY', version: '1.0', source: 'HOM-001/HOM-004', mandatory: false },
-  { id: 'HOM5-APPROVAL', version: '1.0', source: 'HOM-001/HOM-005', mandatory: false },
+  { id: 'HOM5-APPROVAL', version: '1.1', source: 'HOM-001/HOM-005', mandatory: false },
 ] as const);
 
-const POLICY_CANONICAL = 'Policy 1.1: confirmed rejection precedes mandatory insufficiency; mandatory insufficiency precedes eligible human review; approval requires every applicable mandatory requirement to be sufficiently demonstrated; all residual states are undetermined. Invalid HOM-002 structure/signature and inactive signing keys are confirmed rejection. A literal COVIL capability reference explicitly marked undeclared by the deterministic AST inspector is a confirmed capability violation. Other scanner/model indicators and hypotheses are not automatic rejection. Security coverage is inventory-applicable: ClamAV, YARA and Gitleaks inspect every package; OSV is applicable when dependency manifests/lockfiles exist; Retire.js when web libraries/assets exist; Semgrep and COVIL AST when supported source code exists; text supports separate age-indicator reporting and does not independently determine the security verdict. If inventory is unavailable, applicability is unknown and requirements fail closed. A relevant security inspector with failed/skipped status, unknown coverage basis, skipped inputs, or partial status is insufficient. HOM-004 operational state completed or partial may provide subsídios only when its response completed structurally without failure; each mandatory/selected applicable procedure must be declared addressed, not incongruent, and reference existing evidence from each mapped applicable deterministic domain whose result reports complete known coverage. The model validation state is recorded but is not evidence of truth or pertinence. Such corroboration establishes only that the relevant deterministic domain ran and was available to HOM-004, not that the model procedure or interpretation was correct. A traceable unresolved contextual issue is eligible for human review only after mandatory requirements are sufficient.';
+const POLICY_CANONICAL = 'Policy 1.2: confirmed rejection precedes mandatory insufficiency; mandatory insufficiency precedes eligible human review; approval requires every applicable mandatory requirement to be sufficiently demonstrated; reviewable requirements never establish approval; all residual states are undetermined. Invalid HOM-002 structure/signature and inactive signing keys are confirmed rejection. A literal COVIL capability reference is a confirmed violation only when the AST finding is reproduced by deterministic analysis of files whose inventory hash matches the HOM-002-validated inventory and whose input, configuration and rule identities match. Other scanner/model indicators and hypotheses are not automatic rejection. Security coverage is inventory-applicable: ClamAV, YARA and Gitleaks inspect every package; OSV is applicable when dependency manifests/lockfiles exist; Retire.js when web libraries/assets exist; Semgrep and COVIL AST when supported source code exists; text supports separate age-indicator reporting and does not independently determine the security verdict. If inventory is unavailable, applicability is unknown and requirements fail closed. Aggregate examined/skipped counts and coverage basis do not establish per-file coverage; current HOM-003 contracts expose no per-file coverage proof, so aggregate-only results cannot satisfy coverage requirements. HOM-004 declarations, validation states, references, and correlated inspector execution do not demonstrate semantic pertinence or procedure coverage. Addressed-but-unverified procedures remain insufficient; this prevents automatic approval in the V1 contracts. A traceable unresolved contextual issue is eligible for human review only when no applicable mandatory requirement is insufficient.';
 export const HOM005_POLICY_SHA256 = createHash('sha256').update(`${HOM005_POLICY_ID}\n${POLICY_CANONICAL}\n${JSON.stringify(HOM005_RULES)}`).digest('hex');
 
 export type OpinionVerdict = 'approved' | 'rejected' | 'review_required' | 'undetermined';
@@ -64,7 +67,7 @@ export function resolveOpinionVerdict(requirements: readonly Pick<OpinionRequire
   if (requirements.some(item => item.applicable && item.state === 'insufficient')) return 'undetermined';
   if (!requirements.some(item => item.applicable)) return 'undetermined';
   if (hasEligibleReviewQuestion) return 'review_required';
-  return requirements.filter(item => item.applicable).every(item => item.state === 'satisfied' || item.state === 'reviewable') ? 'approved' : 'undetermined';
+  return requirements.filter(item => item.applicable).every(item => item.state === 'satisfied') ? 'approved' : 'undetermined';
 }
 
 export interface Hom005Opinion {
@@ -79,7 +82,7 @@ export interface Hom005Opinion {
   sourceLinkage: { compatible: boolean; hom003Compatible: boolean; hom004Compatible: boolean; hom002ObjectSha256: string | null; hom003ObjectSha256: string | null; hom004ObjectSha256: string | null; hom004InspectionId: string | null; diagnostics: string[] };
   stages: {
     hom002: { status: IngestionResult['status']; reason: string; steps: string[]; skipped: string[]; limitations: string[]; inventorySha256: string | null; signature: 'verified' | 'invalid' | 'not_verified' };
-    hom003: { status: 'completed' | 'partial' | 'failed' | 'not_run' | 'incompatible'; inspectors: Array<{ id: InspectorId; status: string; version: string | null; inputSha256: string | null; configurationSha256: string | null; rulesSha256: string | null; observedAt: string | null; durationMs: number | null; coverage: { examined: number; skipped: number; basis: string } | null; findingCount: number; limitations: string[]; evidenceRefs: string[] }>; evidenceIntegrity: 'verified' | 'failed' | 'not_checked'; limitations: string[] };
+    hom003: { status: 'completed' | 'partial' | 'failed' | 'not_run' | 'incompatible'; inspectors: Array<{ id: InspectorId; status: string; version: string | null; inputSha256: string | null; configurationSha256: string | null; rulesSha256: string | null; observedAt: string | null; durationMs: number | null; coverage: { examined: number; skipped: number; basis: string } | null; coverageProof: 'aggregate_only' | 'unavailable'; findingCount: number; limitations: string[]; evidenceRefs: string[] }>; evidenceIntegrity: 'verified' | 'failed' | 'not_checked'; limitations: string[] };
     hom004: { status: 'completed' | 'partial' | 'failed' | 'not_run' | 'incompatible'; provider: string | null; model: string | null; procedureCoverage: Array<{ id: string; applicability: string; declared: string; validation: string; referenceSupport: string; limitations: string[] }>; limitations: string[] };
   };
   requirements: OpinionRequirement[];
@@ -238,15 +241,54 @@ function applicableInspectorIds(round: LocalRound | undefined): InspectorId[] {
   return relevant;
 }
 
+function hasPerFileCoverageProof(): boolean {
+  // No HOM-003 result schema currently carries a per-file coverage ledger.
+  return false;
+}
+
 function inspectorCoverage(round: LocalRound | undefined) {
-  // Relevance is determined from the validated inventory; text indicators remain separate age metadata.
+  // The HOM-003 result contract has aggregate counts, not a per-file coverage ledger.
   const required = applicableInspectorIds(round);
   const rows = required.map(id => round?.results.find(item => item.inspector === id));
   const unresolved = required.filter((_id, index) => {
     const result = rows[index];
-    return !result || result.status !== 'completed' || result.coverage.basis === 'unknown' || result.coverage.skipped > 0;
+    return !result || result.status !== 'completed' || result.coverage.basis === 'unknown' || result.coverage.skipped > 0 || !hasPerFileCoverageProof();
   });
   return { required, unresolved, rows };
+}
+
+function coverageProof(result: InspectorResult | undefined): 'aggregate_only' | 'unavailable' {
+  return !result || result.coverage.basis === 'unknown' ? 'unavailable' : 'aggregate_only';
+}
+
+function verifiedUndeclaredCapabilityFindings(round: LocalRound | undefined, ingestion: IngestionResult, expectedHash: string | null) {
+  if (!round || ingestion.status !== 'ready' || !isVerifiedReadyIngestion(ingestion) || !expectedHash || !('evidence' in ingestion) || !ingestion.evidence) return [];
+  const ast = round.results.find(result => result.inspector === 'covil-ast');
+  if (!ast || ast.inputSha256 !== expectedHash || ast.configurationSha256 !== LOCAL_CONFIG_SHA256 || ast.rulesSha256 !== AST_RULES_SHA256) return [];
+  try {
+    const files = new Map([...round.validatedFiles].map(([path, bytes]) => [path, Buffer.from(bytes)]));
+    const sdp = validateSdp(files);
+    if (createHash('sha256').update(sdp.inventoryBytes).digest('hex') !== ingestion.evidence.inventorySha256) return [];
+    validateVlg(sdp);
+    const manifest = strictJson(files.get('manifest.json')!) as { capabilities: { required: string[]; optional: string[] } };
+    const declared = new Set([...manifest.capabilities.required, ...manifest.capabilities.optional]);
+    const reproduced = analyzeCapabilities(files, declared).findings.filter(item => item.kind === 'capability-reference' && item.declared === false);
+    const remaining = new Map<string, number>();
+    for (const item of reproduced) {
+      const key = stable(item);
+      remaining.set(key, (remaining.get(key) ?? 0) + 1);
+    }
+    return ast.findings.flatMap((finding, index) => {
+      if (finding.kind !== 'capability-reference' || finding.declared !== false) return [];
+      const key = stable(finding);
+      const count = remaining.get(key) ?? 0;
+      if (!count) return [];
+      remaining.set(key, count - 1);
+      return [{ result: ast, finding, index }];
+    });
+  } catch {
+    return [];
+  }
 }
 
 function sourceCompatibility(input: OpinionInput, expectedHash: string | null) {
@@ -311,14 +353,14 @@ function procedureSupportRows(hom004: Hom004AnalysisResult | undefined, round: L
     const referenceOrigins = [...row.evidenceRefs.map(ref => ({ ref, inspector: evidenceOrigins(round, ref) })), ...row.deterministicFindingRefs.map(ref => ({ ref, inspector: findingOrigins(round, ref) }))];
     const referencesValid = row.fileRefs.every(ref => validFiles.has(ref)) && row.evidenceRefs.every(ref => validEvidence.has(ref)) && row.deterministicFindingRefs.every(ref => validFindings.has(ref));
     const matchingDomains = new Set(referenceOrigins.filter(item => item.inspector && domains.includes(item.inspector)).map(item => item.inspector!));
-    const domainsCovered = domains.length > 0 && domains.every(id => {
+    const domainsExecuted = domains.length > 0 && domains.every(id => {
       const result = round.results.find(item => item.inspector === id);
       return !!result && result.status === 'completed' && result.coverage.basis !== 'unknown' && result.coverage.skipped === 0 && matchingDomains.has(id);
     });
     const refsCount = row.fileRefs.length + row.evidenceRefs.length + row.deterministicFindingRefs.length;
-    const referenceSupport = !referencesValid ? 'invalid_or_unbound_references' : refsCount === 0 ? 'no_references' : domainsCovered ? 'domain_evidence_and_coverage_correlated' : refsCount === row.fileRefs.length ? 'file_references_only' : 'references_exist_without_complete_domain_support';
-    const limitations = referenceSupport === 'domain_evidence_and_coverage_correlated'
-      ? ['corroborates_input_domain_execution_only_not_model_analysis_or_interpretation'] : [referenceSupport, 'model_validation_state_does_not_establish_semantic_pertinence'];
+    const referenceSupport = !referencesValid ? 'invalid_or_unbound_references' : refsCount === 0 ? 'no_references' : domainsExecuted ? 'execution_correlated_coverage_unproven' : refsCount === row.fileRefs.length ? 'file_references_only' : 'references_exist_without_complete_domain_support';
+    const limitations = referenceSupport === 'execution_correlated_coverage_unproven'
+      ? ['aggregate_counts_do_not_prove_per_file_coverage', 'references_do_not_prove_procedure_pertinence'] : [referenceSupport, 'model_validation_state_does_not_establish_semantic_pertinence'];
     const applicability = row.instructionState === 'omitted' ? 'omitted' : REQUIRED_CONTEXT_PROCEDURES.has(row.id) ? 'mandatory'
       : CONDITIONAL_CONTEXT_PROCEDURES.has(row.id) ? 'conditional_selected' : 'separate_reporting';
     return { id: row.id, applicability, declared: row.modelReportedCoverage, validation: row.validationState, referenceSupport, limitations };
@@ -361,14 +403,16 @@ export function consolidateOpinion(input: OpinionInput): Hom005Opinion {
     state: h2Verified ? 'satisfied' : explicitSignatureViolation ? 'violation_confirmed' : 'insufficient', evidenceRefs: 'evidence' in input.ingestion && input.ingestion.evidence ? ['hom002:signature-and-ca'] : [], findingRefs: [],
     limitations: h2Verified ? [] : ['required_signature_or_ca_state_not_verified'], rationaleCode: h2Verified ? 'signature_and_active_ca_key_verified' : rejected.find(reason => ['signature_missing', 'signature_invalid', 'key_revoked', 'key_suspended'].includes(reason)) ?? 'signature_or_ca_not_verified', influence: explicitSignatureViolation ? 'reject' : h2Verified ? 'report_only' : 'block_approval' }));
 
-  const undeclared = (boundRound?.results ?? []).filter(result => result.inspector === 'covil-ast').flatMap(result => result.findings.map((finding, index) => ({ result, finding, index })))
+  const undeclaredCandidates = (boundRound?.results ?? []).filter(result => result.inspector === 'covil-ast').flatMap(result => result.findings.map((finding, index) => ({ result, finding, index })))
     .filter(item => item.finding.kind === 'capability-reference' && item.finding.declared === false);
+  const undeclared = verifiedUndeclaredCapabilityFindings(boundRound, input.ingestion, objHash);
   const ast = inspectorById.get('covil-ast');
-  const astCoverageSufficient = ast?.status === 'completed' && ast.coverage.basis !== 'unknown' && ast.coverage.skipped === 0;
+  const astCoverageSufficient = ast?.status === 'completed' && ast.coverage.basis !== 'unknown' && ast.coverage.skipped === 0 && hasPerFileCoverageProof();
   requirements.push(requirement({ ruleId: 'HOM5-003-CAPABILITY-DECLARATION', applicable: true, state: undeclared.length ? 'violation_confirmed' : astCoverageSufficient ? 'satisfied' : 'insufficient',
     evidenceRefs: undeclared.flatMap(item => item.result.evidence.map((_, index) => sourceEvidenceId(item.result.inspector, index))),
-    findingRefs: undeclared.map(item => sourceFindingId(item.result.inspector, item.index)), limitations: [],
-    rationaleCode: undeclared.length ? 'literal_undeclared_covil_capability_confirmed_by_ast' : astCoverageSufficient ? 'ast_capability_scan_complete_without_undeclared_literal_finding' : 'ast_capability_coverage_incomplete', influence: undeclared.length ? 'reject' : astCoverageSufficient ? 'report_only' : 'block_approval' }));
+    findingRefs: (undeclared.length ? undeclared : undeclaredCandidates).map(item => sourceFindingId(item.result.inspector, item.index)),
+    limitations: undeclared.length ? [] : undeclaredCandidates.length ? ['ast_finding_not_reproduced_from_inventory_linked_package'] : astCoverageSufficient ? [] : ['ast_per_file_coverage_not_demonstrated'],
+    rationaleCode: undeclared.length ? 'literal_undeclared_covil_capability_reproduced_from_signed_inventory' : undeclaredCandidates.length ? 'ast_capability_finding_integrity_or_source_link_unverified' : astCoverageSufficient ? 'ast_per_file_scan_complete_without_undeclared_literal_finding' : 'ast_capability_coverage_incomplete', influence: undeclared.length ? 'reject' : astCoverageSufficient ? 'report_only' : 'block_approval' }));
 
   const unresolvedInspectorIds: InspectorId[] = [];
   for (const definition of INSPECTORS.filter(item => item.required)) {
@@ -376,19 +420,20 @@ export function consolidateOpinion(input: OpinionInput): Hom005Opinion {
     const result = inspectorById.get(id);
     const textOnly = id === 'text';
     const relevant = rows.required.includes(id);
-    const state: RequirementState = !relevant ? 'not_applicable' : !boundRound || !result || result.status !== 'completed' || result.coverage.basis === 'unknown' || result.coverage.skipped > 0 ? 'insufficient' : 'satisfied';
+    const proof = coverageProof(result);
+    const state: RequirementState = !relevant ? 'not_applicable' : !boundRound || !result || result.status !== 'completed' || result.coverage.basis === 'unknown' || result.coverage.skipped > 0 || !hasPerFileCoverageProof() ? 'insufficient' : 'satisfied';
     if (relevant && state === 'insufficient') unresolvedInspectorIds.push(id);
     requirements.push(requirement({ ruleId: COVERAGE_RULE[id], applicable: relevant, state,
       evidenceRefs: result?.evidence.map((_, index) => sourceEvidenceId(id, index)) ?? [], findingRefs: result?.findings.map((_, index) => sourceFindingId(id, index)) ?? [],
       limitations: result?.limitations.map(safeCode) ?? (!result ? ['required_inspector_result_missing'] : []),
-      rationaleCode: !relevant ? textOnly ? 'text_is_separate_age_indicator_support' : 'inspector_not_applicable_to_validated_inventory' : state === 'satisfied' ? 'required_inspector_reported_complete_coverage' : 'required_inspector_coverage_or_execution_incomplete',
+      rationaleCode: !relevant ? textOnly ? 'text_is_separate_age_indicator_support' : 'inspector_not_applicable_to_validated_inventory' : state === 'satisfied' ? 'required_inspector_per_file_coverage_verified' : proof === 'aggregate_only' ? 'per_file_coverage_not_in_hom003_contract' : 'required_inspector_coverage_or_execution_incomplete',
       influence: !relevant || state === 'satisfied' ? 'report_only' : 'block_approval' }));
   }
 
   const contextualComplete = Boolean(boundHom004 && boundHom004.state !== 'failed' && boundHom004.contextualAnalysisCompleted && boundHom004.failure === null);
   const validProcedureRows = procedureSupportRows(boundHom004, boundRound);
   const requiredProcedureRows = validProcedureRows.filter(row => REQUIRED_CONTEXT_PROCEDURES.has(row.id) || CONDITIONAL_CONTEXT_PROCEDURES.has(row.id) && row.applicability === 'conditional_selected');
-  const unsupportedProcedureIds = requiredProcedureRows.filter(row => row.declared !== 'addressed' || row.validation === 'incongruent' || row.referenceSupport !== 'domain_evidence_and_coverage_correlated').map(row => row.id);
+  const unsupportedProcedureIds = requiredProcedureRows.filter(row => row.declared !== 'addressed' || row.validation !== 'validated' || row.referenceSupport !== 'per_file_domain_coverage_verified').map(row => row.id);
   const h4Sufficient = contextualComplete && requiredProcedureRows.length === REQUIRED_CONTEXT_PROCEDURES.size + validProcedureRows.filter(row => CONDITIONAL_CONTEXT_PROCEDURES.has(row.id) && row.applicability === 'conditional_selected').length
     && [...REQUIRED_CONTEXT_PROCEDURES].every(id => requiredProcedureRows.some(row => row.id === id)) && unsupportedProcedureIds.length === 0;
   requirements.push(requirement({ ruleId: 'HOM5-004-CONTEXTUAL-SUBSIDIES', applicable: true, state: h4Sufficient ? 'satisfied' : 'insufficient', evidenceRefs: [], findingRefs: [],
@@ -467,7 +512,7 @@ export function consolidateOpinion(input: OpinionInput): Hom005Opinion {
     return { id, status: result?.status ?? 'missing', version: result?.version ?? null,
       inputSha256: result?.inputSha256 ?? null, configurationSha256: result?.configurationSha256 ?? null, rulesSha256: result?.rulesSha256 ?? null,
       observedAt: result?.observedAt ?? null, durationMs: result?.durationMs ?? null,
-      coverage: result ? { ...result.coverage } : null, findingCount: result?.findings.length ?? 0, limitations: result?.limitations.map(safeCode) ?? ['required_inspector_result_missing'],
+      coverage: result ? { ...result.coverage } : null, coverageProof: coverageProof(result), findingCount: result?.findings.length ?? 0, limitations: result?.limitations.map(safeCode) ?? ['required_inspector_result_missing'],
       evidenceRefs: result?.evidence.map((_, evidenceIndex) => sourceEvidenceId(id, evidenceIndex)) ?? [] };
   });
   const contentLimitations = [...new Set([
