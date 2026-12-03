@@ -16,6 +16,8 @@ import { InspectionBudget } from './budget.js';
 
 export interface LocalRound {
   status: 'partial';
+  /** Stable correlation key assigned by the orchestration pipeline; null for standalone diagnostics. */
+  inspectionId: string | null;
   objectSha256: string;
   capabilityAnalysis: LocalAnalysis;
   textAnalysis: LocalAnalysis;
@@ -31,7 +33,7 @@ export interface LocalRound {
 }
 
 export type InspectorObservation = { inspector: InspectorId; state: 'started' } | { inspector: InspectorId; state: 'completed'; result: InspectorResult };
-export interface LocalRoundOptions { yaraRules?: YaraRules; externalTools?: ExternalToolConfig; onlyInspector?: InspectorId; onlyPaths?: readonly string[]; budget?: InspectionBudget; evidenceStore?: EvidenceStore; onInspectorObservation?: (event: InspectorObservation) => void }
+export interface LocalRoundOptions { inspectionId?: string; yaraRules?: YaraRules; externalTools?: ExternalToolConfig; onlyInspector?: InspectorId; onlyPaths?: readonly string[]; budget?: InspectionBudget; evidenceStore?: EvidenceStore; onInspectorObservation?: (event: InspectorObservation) => void }
 
 /** Runs the fixed deterministic HOM-003 sequence on validated, privately materialized input. */
 export async function analyzeReadyObject(result: IngestionResult, quarantineDirectory: string, signal?: AbortSignal, options: LocalRoundOptions = {}): Promise<LocalRound> {
@@ -113,6 +115,6 @@ export async function analyzeReadyObject(result: IngestionResult, quarantineDire
       }
     }, budget, active);
   };
-  return { status: 'partial', objectSha256: result.receipt.sha256, capabilityAnalysis, textAnalysis, dictionaryVersion: TEXT_DICTIONARY_VERSION, results, evidenceStore,
+  return { status: 'partial', inspectionId: options.inspectionId ?? null, objectSha256: result.receipt.sha256, capabilityAnalysis, textAnalysis, dictionaryVersion: TEXT_DICTIONARY_VERSION, results, evidenceStore,
     limitations: ['cache_reuse_disabled_until_completed_results_include_reusable_evidence', 'tool_coverage_is_partial_without_per_file_accounting'], get budget() { return budget.snapshot(); }, validatedFiles: files, runAdditionalInspector };
 }
