@@ -49,7 +49,7 @@ export async function readScannerEnvironment(home: string): Promise<NodeJS.Proce
   const path = join(home, '.local', 'share', 'covil-inspect', 'scanner-data.env');
   let file;
   try { file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}; throw new Error('scanner_data_configuration_unavailable'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return Object.fromEntries([...SCANNER_CONFIG_KEYS].filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]])); throw new Error('scanner_data_configuration_unavailable'); }
   try {
     const info = await file.stat();
     if (!info.isFile() || info.size > 16_384 || (info.mode & 0o077) !== 0 || (typeof process.getuid === 'function' && info.uid !== process.getuid())) throw new Error('scanner_data_configuration_permissions_invalid');
@@ -67,7 +67,7 @@ export async function readScannerEnvironment(home: string): Promise<NodeJS.Proce
       if (!SCANNER_CONFIG_KEYS.has(key) || /[\r\n\0]/.test(value)) throw new Error('scanner_data_configuration_invalid');
       result[key] = value;
     }
-    for (const key of SCANNER_CONFIG_KEYS) if (process.env[key]) result[key] = process.env[key];
+    for (const key of SCANNER_CONFIG_KEYS) if (process.env[key] !== undefined) result[key] = process.env[key];
     return result;
   } finally { await file.close(); }
 }
@@ -101,7 +101,7 @@ export class OperatorRuntime {
     const settings = await this.store.getSettings();
     let scannerConfig: NodeJS.ProcessEnv = {}, scannerConfigurationError: string | null = null;
     try { scannerConfig = await readScannerEnvironment(this.store.paths.home); } catch (error) { scannerConfigurationError = safeErrorCode(error, 'scanner_data_configuration_invalid'); }
-    const dependencyCheck = await runDiagnosticScript(REPOSITORY_ROOT);
+    const dependencyCheck = await runDiagnosticScript(REPOSITORY_ROOT, scannerConfig, this.store.paths.home);
     const adcPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
     let adc = 'not_detected';
     if (adcPath) { try { const info = await lstat(adcPath); adc = info.isFile() && !info.isSymbolicLink() ? 'credential_file_present_not_validated' : 'credential_file_unavailable'; } catch { adc = 'credential_file_unavailable'; } }
@@ -212,9 +212,9 @@ export class OperatorRuntime {
   }
 }
 
-async function runDiagnosticScript(root: string): Promise<{ status: 'completed' | 'failed'; code: number | null; output: string }> {
+async function runDiagnosticScript(root: string, scannerConfig: NodeJS.ProcessEnv, home: string): Promise<{ status: 'completed' | 'failed'; code: number | null; output: string }> {
   return new Promise(resolveResult => {
-    const child = spawn('bash', [join(root, 'scripts/check-dependencies.sh')], { cwd: root, shell: false, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' } });
+    const child = spawn('bash', [join(root, 'scripts/check-dependencies.sh')], { cwd: root, shell: false, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, ...scannerConfig, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' } });
     const chunks: Buffer[] = []; let size = 0;
     const collect = (chunk: Buffer) => { if (size >= 64 * 1024) return; const part = chunk.subarray(0, 64 * 1024 - size); chunks.push(part); size += part.length; };
     child.stdout.on('data', collect); child.stderr.on('data', collect);
