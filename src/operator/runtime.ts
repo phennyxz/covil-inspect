@@ -236,17 +236,18 @@ export function inspectorDiagnostic(output: string, id: string) {
   };
   const label = DIAGNOSTIC_LABELS[id];
   if (!label) return { id, availability: 'not_reported', version: null, configuration: 'not_reported', operational: 'not_tested_by_diagnosis', limitations: ['Identificador não reconhecido pelo diagnóstico.'], checks: [] };
-  const checks = output.split('\n').filter(line => line.startsWith(`${label}:`)).map(line => line.slice(0, 512));
-  const probe = checks.find(line => /instalado e executável|ausente;|consulta de versão falhou/.test(line));
-  const version = probe?.match(/instalado e executável \(([^()]{1,120})\)/)?.[1] ?? null;
+  const labels = new Set([label, id, ...(id === 'semgrep' ? ['Semgrep'] : [])]);
+  const checks = output.split('\n').filter(line => labels.has(line.split(':', 1)[0]!)).map(line => line.slice(0, 512));
+  const probe = checks.find(line => /instalado (?:no lockfile )?e executável|ausente;|consulta de versão falhou|versão incompatível ou consulta falhou/.test(line));
+  const version = probe?.match(/instalado (?:no lockfile )?e executável \(([^()]{1,120})\)/)?.[1] ?? null;
   const availability = !probe ? 'not_reported'
     : probe.includes('ausente;') ? 'unavailable'
       : probe.includes('consulta de versão falhou') ? 'version_probe_failed'
         : checks.some(line => /versão (?:não suportada|incompatível)|versão incompatível/.test(line)) ? 'incompatible'
           : 'available';
-  const configurationLines = checks.filter(line => !/instalado e executável|ausente;|consulta de versão falhou/.test(line));
-  const hasVerifiedProvenance = configurationLines.some(line => /proveniência (?:e tamanhos conferem|ainda não preparada|.*validada)/.test(line));
-  const hasReadableConfiguration = configurationLines.some(line => /snapshot local encontrado|arquivo de regras legível|base offline configurado e legível|base local configurada e legível|regras locais legíveis/.test(line));
+  const configurationLines = checks.filter(line => !/instalado (?:no lockfile )?e executável|ausente;|consulta de versão falhou|versão incompatível ou consulta falhou/.test(line));
+  const hasVerifiedProvenance = configurationLines.some(line => /proveniência (?:e tamanhos conferem|.*validada)/.test(line));
+  const hasReadableConfiguration = configurationLines.some(line => /snapshot local encontrado|arquivo de regras legível|base offline configurado e legível|diretório de base configurado e legível|base local configurada e legível|regras locais legíveis|arquivo local de regras legível/.test(line));
   const hasUnavailableConfiguration = configurationLines.some(line => /ausente|inacessível|inconsistente|não configurad|incompatível|falha|ainda não preparada/.test(line));
   const configuration = hasUnavailableConfiguration ? 'incomplete_or_unavailable'
     : hasVerifiedProvenance ? 'provenance_verified'
