@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createOperatorApplication } from '../src/operator/http.js';
 import { OperatorStore } from '../src/operator/store.js';
-import { inspectorDiagnostic, type OperatorProgress, type OperatorRuntime } from '../src/operator/runtime.js';
+import { readScannerEnvironment, inspectorDiagnostic, type OperatorProgress, type OperatorRuntime } from '../src/operator/runtime.js';
 import type { InspectorResult } from '../src/deterministic/contracts.js';
 import { ingest } from '../src/ingest.js';
 import { consolidateOpinion } from '../src/hom005.js';
@@ -254,4 +254,23 @@ test('simulated desktop workflow ingests CTRL-009, preserves an undetermined opi
     const exportedReport = await api(`/api/history/${started.id}/report`); assert.equal(exportedReport.status,200);
     assert.equal(JSON.parse(await exportedReport.text()).verdict,'undetermined');
   } finally { await app.close(); await rm(home,{recursive:true,force:true}); }
+});
+
+ test('scanner environment overrides saved values and works without a saved file', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'covil-scanner-env-'));
+  const previous = process.env.COVIL_YARA_RULES;
+  try {
+    process.env.COVIL_YARA_RULES = '/test/environment.yar';
+    assert.equal((await readScannerEnvironment(home)).COVIL_YARA_RULES, '/test/environment.yar');
+    const directory = join(home, '.local', 'share', 'covil-inspect');
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'scanner-data.env'), 'COVIL_YARA_RULES=/test/saved.yar\n', { mode: 0o600 });
+    assert.equal((await readScannerEnvironment(home)).COVIL_YARA_RULES, '/test/environment.yar');
+    delete process.env.COVIL_YARA_RULES;
+    assert.equal((await readScannerEnvironment(home)).COVIL_YARA_RULES, '/test/saved.yar');
+  } finally {
+    if (previous === undefined) delete process.env.COVIL_YARA_RULES;
+    else process.env.COVIL_YARA_RULES = previous;
+    await rm(home, { recursive: true, force: true });
+  }
 });
