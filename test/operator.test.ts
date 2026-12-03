@@ -274,3 +274,25 @@ test('simulated desktop workflow ingests CTRL-009, preserves an undetermined opi
     await rm(home, { recursive: true, force: true });
   }
 });
+
+ test('installed diagnostic recognizes actual scanner labels and provenance', () => {
+  const output = [
+    'Retire.js: instalado no lockfile e executável (6.1.2); operacional: não testado',
+    'Retire.js: base local configurada e legível',
+    'retirejs: proveniência e tamanhos conferem; hashes completos serão conferidos antes da rodada operacional',
+    'Semgrep: instalado e executável (1.187.0); operacional: não testado',
+    'Semgrep CE: versão compatível com o adaptador',
+    'Semgrep: arquivo local de regras legível',
+    'semgrep: proveniência e tamanhos conferem',
+    'OSV-Scanner: instalado e executável (osv-scanner version: 2.7.1); operacional: não testado',
+    'OSV-Scanner: diretório de base configurado e legível',
+    'osv-scanner: proveniência e tamanhos conferem',
+  ].join('\n');
+  for (const [id, version] of [['retirejs','6.1.2'],['semgrep','1.187.0'],['osv-scanner','osv-scanner version: 2.7.1']] as const) {
+    const result = inspectorDiagnostic(output, id);
+    assert.equal(result.availability, 'available');
+    assert.equal(result.version, version);
+    assert.equal(result.configuration, 'provenance_verified');
+    assert.equal(result.operational, 'not_tested_by_diagnosis');
+  }
+});
