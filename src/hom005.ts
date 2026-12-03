@@ -104,6 +104,17 @@ const opinionAjv = new Ajv2020({ strict: true, allErrors: true });
 addFormats(opinionAjv);
 const validateSchema = opinionAjv.compile(opinionSchema);
 export function isHom005Opinion(value: unknown): value is Hom005Opinion { return validateSchema(value); }
+const producedOpinions = new WeakMap<object, string>();
+/** Runtime provenance marker for objects returned by this process's deterministic consolidator. */
+export function isHom005ProducedOpinion(value: unknown): value is Hom005Opinion {
+  return isHom005Opinion(value) && producedOpinions.get(value) === stable(value);
+}
+
+/** Reproduces a persisted opinion from its original stage inputs; no AI or external provider is used. */
+export function verifyHom005Provenance(value: unknown, input: OpinionInput): value is Hom005Opinion {
+  if (!isHom005Opinion(value)) return false;
+  try { return stable(consolidateOpinion(input)) === stable(value); } catch { return false; }
+}
 
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
@@ -554,5 +565,6 @@ export function consolidateOpinion(input: OpinionInput): Hom005Opinion {
     const violations = (validateSchema.errors ?? []).slice(0, 16).map(error => `${error.instancePath || '/'}:${error.keyword}`);
     throw new Error(`hom005_opinion_schema_invalid:${violations.join(',')}`);
   }
+  producedOpinions.set(opinion, stable(opinion));
   return opinion;
 }
