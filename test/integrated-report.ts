@@ -17,7 +17,7 @@ export type IntegratedInspectorCheckpoint = {
 };
 
 export interface IntegratedTestReport {
-  schemaVersion: 'covil.hom004.integrated-test-report/4';
+  schemaVersion: 'covil.hom004.integrated-test-report/5';
   runId: string;
   createdAt: string;
   updatedAt: string;
@@ -30,10 +30,12 @@ export interface IntegratedTestReport {
   hom002: { state: string; reason: string | null; steps: string[]; signatureVerified: boolean | null; testKey: boolean; quarantine: { checked: boolean; hashMatches: boolean | null; byteIdentical: boolean | null } };
   inspectors: Record<string, IntegratedInspectorCheckpoint>;
   evidence: { integrity: 'not_evaluated' | 'passed' | 'failed'; references: number; verified: number; private: boolean };
-  privacy: { gitleaksState: string | null; gitleaksFindings: number | null; gitleaksExpectedSecretDetected: boolean | null; remoteProcessingAuthorized: boolean | null; processingMode: 'remote' | 'local' | 'none' | null; packageContentProcessingAllowed: boolean | null; packageContentTransmissionAllowed: boolean | null; includedFiles: number | null; redactedFiles: number | null; omittedFiles: number | null; fragmentGate: 'not_reached' | 'passed' | 'blocked'; secretFragmentsObserved: 0 | 1 | null };
+  privacy: { gitleaksState: string | null; gitleaksFindings: number | null; gitleaksExpectedSecretDetected: boolean | null; remoteProcessingAuthorized: boolean | null; processingMode: 'remote' | 'local' | 'none' | null; packageContentProcessingAllowed: boolean | null; packageContentTransmissionAllowed: boolean | null; includedFiles: number | null; redactedFiles: number | null; omittedFiles: number | null; includedBytes: number | null; omittedBytes: number | null; fragmentGate: 'not_reached' | 'passed' | 'blocked'; secretFragmentsObserved: 0 | 1 | null };
   provider: { providerVersion: string | null; modelVersion: string | null; calls: Array<{ operation: 'countTokens' | 'generate'; state: 'started' | 'completed' | 'failed'; startedAt: string; durationMs: number | null; requestSubmitted: boolean; serviceResponse: 'confirmed' | 'not_confirmed' | 'unknown'; httpStatus: number | null; diagnosticCode: string | null; diagnosticType: string | null; inputTokens: number | null; inputTokenSource: 'countTokens' | 'service_reported' | 'unknown'; outputTokens: number | null; candidateTokens: number | null; reasoningTokens: number | null; finishReason: string | null; jsonValid: boolean | null; institutionalSchemaValid: boolean | null }> };
   hom004: { state: string | null; failureCode: string | null; resultSchemaValid: boolean | null; referencesValid: boolean | null; ageRating: string | null; budget: unknown | null;
-    validationDiagnostics: Array<{ rule: string; procedureId: string | null; declaredState: string | null; fileRefCount: number; evidenceRefCount: number; deterministicFindingRefCount: number }> };
+    investigationSummary: { totalElements: number; validatedElements: number; incongruentElements: number; unverifiedElements: number; investigativeOnlyElements: number; candidates: number; filesExamined: number; bytesExamined: number; limitsReached: boolean } | null;
+    procedures: Array<{ id: string; instructionState: string; declaredCoverage: string; validationState: string; incongruences: string[] }>;
+    validationDiagnostics: Array<{ rule: string; elementType: string; itemId: string; declaredState: string | null; fileRefCount: number; evidenceRefCount: number; deterministicFindingRefCount: number; lineDeclared: boolean; columnDeclared: boolean; candidateCount: number }> };
   acceptance: Array<{ criterion: string; state: 'satisfied' | 'not_satisfied' | 'not_evaluated'; reason: string | null }>;
 }
 
@@ -41,7 +43,7 @@ export function newIntegratedTestReport(input: { sourceCommit: string; project: 
   const now = input.now ?? new Date().toISOString();
   const inspectors = ['clamav', 'yara', 'osv-scanner', 'gitleaks', 'retirejs', 'semgrep', 'covil-ast', 'text'];
   return {
-    schemaVersion: 'covil.hom004.integrated-test-report/4', runId: randomUUID(), createdAt: now, updatedAt: now, checkpoint: 0,
+    schemaVersion: 'covil.hom004.integrated-test-report/5', runId: randomUUID(), createdAt: now, updatedAt: now, checkpoint: 0,
     sourceCommit: input.sourceCommit, stage: 'initialized', execution: { interruption: null, exception: null },
     configuration: { project: input.project, location: input.location, model: input.model, api: 'v1', requestTimeoutMs: 180_000, maxWallMs: 600_000,
       maxInputTokens: 19_000, maxOutputTokens: 8_192, maxTotalOutputTokens: 8_192, maxContextBytes: 384 * 1024,
@@ -50,8 +52,8 @@ export function newIntegratedTestReport(input: { sourceCommit: string; project: 
     hom002: { state: 'pending', reason: null, steps: [], signatureVerified: null, testKey: true, quarantine: { checked: false, hashMatches: null, byteIdentical: null } },
     inspectors: Object.fromEntries(inspectors.map(id => [id, { state: 'pending', version: null, durationMs: null, coverage: null, limitations: [], findingCount: null, evidence: [], configurationSha256: null, rulesSha256: null }])),
     evidence: { integrity: 'not_evaluated', references: 0, verified: 0, private: true },
-    privacy: { gitleaksState: null, gitleaksFindings: null, gitleaksExpectedSecretDetected: null, remoteProcessingAuthorized: null, processingMode: null, packageContentProcessingAllowed: null, packageContentTransmissionAllowed: null, includedFiles: null, redactedFiles: null, omittedFiles: null, fragmentGate: 'not_reached', secretFragmentsObserved: null },
-    provider: { providerVersion: null, modelVersion: null, calls: [] }, hom004: { state: null, failureCode: null, resultSchemaValid: null, referencesValid: null, ageRating: null, budget: null, validationDiagnostics: [] },
+    privacy: { gitleaksState: null, gitleaksFindings: null, gitleaksExpectedSecretDetected: null, remoteProcessingAuthorized: null, processingMode: null, packageContentProcessingAllowed: null, packageContentTransmissionAllowed: null, includedFiles: null, redactedFiles: null, omittedFiles: null, includedBytes: null, omittedBytes: null, fragmentGate: 'not_reached', secretFragmentsObserved: null },
+    provider: { providerVersion: null, modelVersion: null, calls: [] }, hom004: { state: null, failureCode: null, resultSchemaValid: null, referencesValid: null, ageRating: null, budget: null, investigationSummary: null, procedures: [], validationDiagnostics: [] },
     acceptance: [],
   };
 }
@@ -177,7 +179,8 @@ export function updateIntegratedAcceptance(report: IntegratedTestReport): void {
   const count = calls.filter(call => call.operation === 'countTokens');
   const generation = calls.filter(call => call.operation === 'generate');
   set('exactly_one_count_and_at_most_one_generation', count.length > 1 || generation.length > 1 ? 'not_satisfied' : count.length === 1 && count[0]?.serviceResponse === 'confirmed' && !generation.some(call => call.state === 'started') ? 'satisfied' : 'not_evaluated');
-  set('hom004_result_schema_and_references_valid', report.hom004.resultSchemaValid === true && report.hom004.referencesValid === true ? 'satisfied' : report.hom004.state === 'failed' ? 'not_satisfied' : 'not_evaluated');
+  set('hom004_result_schema_and_references_valid', report.hom004.resultSchemaValid === false || report.hom004.referencesValid === false || report.hom004.state === 'failed' ? 'not_satisfied'
+    : report.hom004.resultSchemaValid === true && report.hom004.referencesValid === true ? 'satisfied' : 'not_evaluated');
   set('no_unsupported_age_rating_for_credential_fixture', report.hom004.ageRating === 'none' ? 'satisfied' : report.hom004.ageRating === null ? 'not_evaluated' : 'not_satisfied');
   const budget = report.hom004.budget as Record<string, unknown> | null;
   const overBudget = budget && ((typeof budget.inputTokens === 'number' && budget.inputTokens > 19_000) || (typeof budget.outputTokens === 'number' && budget.outputTokens > 8_192) || budget.retryAttempts !== 0 || budget.complementaryAnalyses !== 0);

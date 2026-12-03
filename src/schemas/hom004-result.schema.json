@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://covil.local/schemas/hom004-result-1.6.json",
+  "$id": "https://covil.local/schemas/hom004-result-1.7.json",
   "title": "COVIL Inspect HOM-004 contextual analysis result",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "inspectionId", "objectSha256", "provider", "model", "modelVersion", "providerVersion", "modelDigest", "promptVersion", "promptSha256", "policyVersion", "policySha256", "configurationSha256", "state", "contextualAnalysisCompleted", "deterministicCoverage", "institutionalSufficiency", "failure", "validationDiagnostics", "summary", "deterministicResults", "context", "findings", "behaviorAssessments", "uncertainties", "limitations", "ageRating", "complementaryAnalyses", "metrics"],
+  "required": ["schemaVersion", "inspectionId", "objectSha256", "provider", "model", "modelVersion", "providerVersion", "modelDigest", "promptVersion", "promptSha256", "policyVersion", "policySha256", "configurationSha256", "state", "contextualAnalysisCompleted", "deterministicCoverage", "institutionalSufficiency", "failure", "validationDiagnostics", "summary", "deterministicResults", "context", "findings", "behaviorAssessments", "investigativeItems", "investigationSummary", "uncertainties", "limitations", "ageRating", "complementaryAnalyses", "metrics"],
   "properties": {
-    "schemaVersion": { "const": "covil.hom004.analysis/1.6" },
+    "schemaVersion": { "const": "covil.hom004.analysis/1.7" },
     "inspectionId": { "type": "string", "minLength": 1, "maxLength": 128 },
     "objectSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "provider": { "enum": ["vertex-ai", "ollama"] },
@@ -24,11 +24,13 @@
     "deterministicCoverage": { "enum": ["complete", "partial", "failed"] },
     "institutionalSufficiency": { "const": "not_assessed_by_hom004" },
     "failure": { "type": ["string", "null"], "maxLength": 100 },
-    "validationDiagnostics": { "type": "array", "maxItems": 16, "items": { "type": "object", "additionalProperties": false, "required": ["rule", "procedureId", "declaredState", "fileRefCount", "evidenceRefCount", "deterministicFindingRefCount"], "properties": {
-      "rule": { "enum": ["procedure_assessment_not_selected_or_duplicate", "procedure_reference_not_found", "model_procedure_coverage_without_evidence"] },
-      "procedureId": { "type": ["string", "null"], "enum": ["general-analysis", "data-flow", "network-access", "capability-analysis", "code-obfuscation", "behavioral-analysis", "dependency-analysis", "secret-analysis", "age-rating", "consolidation", null] },
-      "declaredState": { "type": ["string", "null"], "enum": ["addressed", "partial", "not_assessed", null] },
-      "fileRefCount": { "type": "integer", "minimum": 0 }, "evidenceRefCount": { "type": "integer", "minimum": 0 }, "deterministicFindingRefCount": { "type": "integer", "minimum": 0 }
+    "validationDiagnostics": { "type": "array", "maxItems": 256, "items": { "type": "object", "additionalProperties": false, "required": ["rule", "elementType", "itemId", "declaredState", "fileRefCount", "evidenceRefCount", "deterministicFindingRefCount", "lineDeclared", "columnDeclared", "candidateCount"], "properties": {
+      "rule": { "enum": ["file_reference_not_found", "evidence_reference_not_found", "deterministic_finding_reference_not_found", "finding_without_verifiable_reference", "location_ambiguous", "location_reference_missing", "line_not_found", "column_not_found", "location_reference_mismatch", "behavior_without_verifiable_reference", "procedure_not_selected_or_duplicate", "procedure_addressed_without_verifiable_reference", "age_rating_without_verified_support", "depends_on_incongruent_element", "summary_depends_on_incongruent_elements"] },
+      "elementType": { "enum": ["summary", "finding", "behavior_assessment", "procedure_assessment", "age_rating"] },
+      "itemId": { "type": "string", "pattern": "^ai-item-[0-9]{4}$" },
+      "declaredState": { "type": ["string", "null"], "maxLength": 40 },
+      "fileRefCount": { "type": "integer", "minimum": 0 }, "evidenceRefCount": { "type": "integer", "minimum": 0 }, "deterministicFindingRefCount": { "type": "integer", "minimum": 0 },
+      "lineDeclared": { "type": "boolean" }, "columnDeclared": { "type": "boolean" }, "candidateCount": { "type": "integer", "minimum": 0, "maximum": 5}
     } } },
     "summary": { "type": "string", "maxLength": 12000 },
     "deterministicResults": { "type": "array", "items": { "$ref": "https://covil.local/schemas/inspector-result-0.1.json" } },
@@ -38,11 +40,13 @@
       "properties": {
         "sha256": { "type": "string", "pattern": "^(?:[a-f0-9]{64})?$" }, "instructionsVersion": { "type": "string", "maxLength": 100 }, "instructionsSha256": { "type": "string", "pattern": "^(?:[a-f0-9]{64})?$" },
         "validatedProfile": { "enum": ["vlg", "other"] }, "remoteProcessingAuthorized": { "type": "boolean" }, "processingMode": { "enum": ["remote", "local", "none"] }, "packageContentProcessingAllowed": { "type": "boolean" }, "packageContentTransmissionAllowed": { "type": "boolean" },
-        "procedures": { "type": "array", "maxItems": 10, "items": { "type": "object", "additionalProperties": false, "required": ["id", "version", "sha256", "groupId", "instructionState", "modelReportedCoverage", "rationale", "fileRefs", "evidenceRefs", "deterministicFindingRefs", "reason"], "properties": {
+        "procedures": { "type": "array", "maxItems": 10, "items": { "type": "object", "additionalProperties": false, "required": ["id", "version", "sha256", "groupId", "instructionState", "modelReportedCoverage", "validationState", "incongruences", "rationale", "fileRefs", "evidenceRefs", "deterministicFindingRefs", "reason"], "properties": {
           "id": { "type": "string", "enum": ["general-analysis", "data-flow", "network-access", "capability-analysis", "code-obfuscation", "behavioral-analysis", "dependency-analysis", "secret-analysis", "age-rating", "consolidation"] },
           "version": { "type": "string", "maxLength": 20 }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }, "groupId": { "type": ["string", "null"], "maxLength": 40 },
           "instructionState": { "enum": ["delivered", "selected_not_confirmed", "omitted"] },
           "modelReportedCoverage": { "enum": ["addressed", "partial", "not_assessed", "not_reported", "not_applicable"] },
+          "validationState": { "enum": ["validated", "incongruent", "unverified", "not_reported"] },
+          "incongruences": { "type": "array", "uniqueItems": true, "items": { "enum": ["file_reference_not_found", "evidence_reference_not_found", "deterministic_finding_reference_not_found", "finding_without_verifiable_reference", "location_ambiguous", "location_reference_missing", "line_not_found", "column_not_found", "location_reference_mismatch", "behavior_without_verifiable_reference", "procedure_not_selected_or_duplicate", "procedure_addressed_without_verifiable_reference", "age_rating_without_verified_support", "depends_on_incongruent_element", "summary_depends_on_incongruent_elements"] } },
           "rationale": { "type": ["string", "null"], "maxLength": 2000 },
           "fileRefs": { "type": "array", "items": { "type": "string", "pattern": "^file-[0-9]{5}$" } },
           "evidenceRefs": { "type": "array", "items": { "type": "string", "maxLength": 100 } }, "deterministicFindingRefs": { "type": "array", "items": { "type": "string", "maxLength": 100 } },
@@ -72,6 +76,52 @@
       "topic": { "type": "string", "maxLength": 100 }, "state": { "enum": ["consistent", "concern", "unresolved", "not_applicable"] },
       "summary": { "type": "string", "maxLength": 3000 }, "fileRefs": { "type": "array", "items": { "type": "string", "pattern": "^file-[0-9]{5}$" } }, "evidenceRefs": { "type": "array", "items": { "type": "string", "maxLength": 100 } }
     } } },
+    "investigativeItems": { "type": "array", "maxItems": 256, "items": { "type": "object", "additionalProperties": false,
+      "required": ["id", "elementType", "index", "declared", "validationState", "incongruences", "locationState", "dependencies", "candidates", "investigation"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^ai-item-[0-9]{4}$" },
+        "elementType": { "enum": ["summary", "finding", "behavior_assessment", "procedure_assessment", "age_rating"] },
+        "index": { "type": "integer", "minimum": 0, "maximum": 200 },
+        "declared": { "type": "object", "maxProperties": 20, "additionalProperties": false, "properties": {
+          "summary": { "type": "string", "maxLength": 12000 }, "kind": { "enum": ["contextual_interpretation", "unconfirmed_hypothesis"] },
+          "category": { "type": "string", "maxLength": 100 }, "title": { "type": "string", "maxLength": 300 },
+          "severity": { "enum": ["informational", "low", "medium", "high", "critical", "unknown"] },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 }, "justification": { "type": "string", "maxLength": 6000 },
+          "fileRefs": { "type": "array", "maxItems": 30, "items": { "type": "string", "maxLength": 100 } },
+          "evidenceRefs": { "type": "array", "maxItems": 30, "items": { "type": "string", "maxLength": 100 } },
+          "deterministicFindingRefs": { "type": "array", "maxItems": 30, "items": { "type": "string", "maxLength": 100 } },
+          "line": { "type": "integer", "minimum": 1 }, "column": { "type": "integer", "minimum": 1 },
+          "topic": { "type": "string", "maxLength": 100 }, "state": { "enum": ["addressed", "partial", "not_assessed", "consistent", "concern", "unresolved", "not_applicable"] },
+          "procedureId": { "type": "string", "maxLength": 100 }, "rationale": { "type": "string", "maxLength": 2000 },
+          "suggested": { "enum": ["none", "L", "10", "12", "14", "16", "18"] },
+          "descriptors": { "type": "array", "maxItems": 30, "items": { "type": "string", "maxLength": 100 } }
+        } },
+        "validationState": { "enum": ["validated", "incongruent", "unverified"] },
+        "incongruences": { "type": "array", "uniqueItems": true, "items": { "enum": ["file_reference_not_found", "evidence_reference_not_found", "deterministic_finding_reference_not_found", "finding_without_verifiable_reference", "location_ambiguous", "location_reference_missing", "line_not_found", "column_not_found", "location_reference_mismatch", "behavior_without_verifiable_reference", "procedure_not_selected_or_duplicate", "procedure_addressed_without_verifiable_reference", "age_rating_without_verified_support", "depends_on_incongruent_element", "summary_depends_on_incongruent_elements"] } },
+        "locationState": { "enum": ["original_validated", "incongruent_with_candidates", "incongruent_no_candidates", "not_provided", "not_applicable"] },
+        "dependencies": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^ai-item-[0-9]{4}$" } },
+        "candidates": { "type": "array", "maxItems": 5, "items": { "type": "object", "additionalProperties": false, "required": ["fileRef", "path", "line", "column", "snippet", "snippetTruncated", "methods", "exactMentionMatches", "apiPatternMatches", "deterministicFindingRefs"], "properties": {
+          "fileRef": { "type": "string", "pattern": "^file-[0-9]{5}$" }, "path": { "type": "string", "maxLength": 4096 },
+          "line": { "type": "integer", "minimum": 1 }, "column": { "type": ["integer", "null"], "minimum": 1 },
+          "snippet": { "type": "string", "maxLength": 240 }, "snippetTruncated": { "type": "boolean" },
+          "methods": { "type": "array", "uniqueItems": true, "items": { "enum": ["declared_file", "declared_location", "literal_identifier", "controlled_api_pattern", "deterministic_finding"] } },
+          "exactMentionMatches": { "type": "integer", "minimum": 0 }, "apiPatternMatches": { "type": "integer", "minimum": 0 },
+          "deterministicFindingRefs": { "type": "array", "uniqueItems": true, "items": { "type": "string", "maxLength": 100 } }
+        } } },
+        "investigation": { "type": "object", "additionalProperties": false, "required": ["state", "filesExamined", "bytesExamined", "methods", "candidateLimitReached", "limitations"], "properties": {
+          "state": { "enum": ["not_needed", "searched", "limited"] }, "filesExamined": { "type": "integer", "minimum": 0, "maximum": 128 },
+          "bytesExamined": { "type": "integer", "minimum": 0, "maximum": 2097152 }, "methods": { "type": "array", "uniqueItems": true, "items": { "type": "string", "maxLength": 40 } },
+          "candidateLimitReached": { "type": "boolean" }, "limitations": { "type": "array", "items": { "type": "string", "maxLength": 200 } }
+        } }
+      }
+    } },
+    "investigationSummary": { "type": "object", "additionalProperties": false,
+      "required": ["totalElements", "validatedElements", "incongruentElements", "unverifiedElements", "investigativeOnlyElements", "candidates", "filesExamined", "bytesExamined", "limitsReached"],
+      "properties": { "totalElements": { "type": "integer", "minimum": 0, "maximum": 256 }, "validatedElements": { "type": "integer", "minimum": 0, "maximum": 256 },
+        "incongruentElements": { "type": "integer", "minimum": 0, "maximum": 256 }, "unverifiedElements": { "type": "integer", "minimum": 0, "maximum": 256 },
+        "investigativeOnlyElements": { "type": "integer", "minimum": 0, "maximum": 256 }, "candidates": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "filesExamined": { "type": "integer", "minimum": 0, "maximum": 128 }, "bytesExamined": { "type": "integer", "minimum": 0, "maximum": 2097152 }, "limitsReached": { "type": "boolean" } }
+    },
     "uncertainties": { "type": "array", "items": { "type": "string", "maxLength": 2000 } },
     "limitations": { "type": "array", "items": { "type": "string", "maxLength": 2000 } },
     "ageRating": { "type": "object", "additionalProperties": false, "required": ["suggested", "descriptors", "justification", "confidence"], "properties": {

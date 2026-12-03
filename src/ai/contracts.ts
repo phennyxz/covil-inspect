@@ -3,9 +3,9 @@ import type { Content, FunctionCall, GenerateContentResponseUsageMetadata } from
 import type { InspectorId, InspectorResult } from '../deterministic/contracts.js';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
-export const HOM004_RESULT_SCHEMA_VERSION = 'covil.hom004.analysis/1.6';
+export const HOM004_RESULT_SCHEMA_VERSION = 'covil.hom004.analysis/1.7';
 export const HOM004_POLICY_VERSION = 'covil-inspection-policy/1.1';
-export const HOM004_PROMPT_VERSION = 'covil-hom004-contextual-inspector/1.4';
+export const HOM004_PROMPT_VERSION = 'covil-hom004-contextual-inspector/1.5';
 
 export interface GeminiConfiguration {
   project: string;
@@ -136,6 +136,40 @@ export interface Hom004Finding {
   deterministicFindingRefs: string[];
 }
 
+export type Hom004CognitiveElementType = 'summary' | 'finding' | 'behavior_assessment' | 'procedure_assessment' | 'age_rating';
+export type Hom004IncongruenceCode =
+  | 'file_reference_not_found' | 'evidence_reference_not_found' | 'deterministic_finding_reference_not_found'
+  | 'finding_without_verifiable_reference'
+  | 'location_ambiguous' | 'location_reference_missing' | 'line_not_found' | 'column_not_found' | 'location_reference_mismatch'
+  | 'behavior_without_verifiable_reference' | 'procedure_not_selected_or_duplicate' | 'procedure_addressed_without_verifiable_reference'
+  | 'age_rating_without_verified_support' | 'depends_on_incongruent_element' | 'summary_depends_on_incongruent_elements';
+export type Hom004LocationValidationState = 'original_validated' | 'incongruent_with_candidates' | 'incongruent_no_candidates' | 'not_provided' | 'not_applicable';
+
+/** Sanitized model declarations and deterministic, non-authoritative investigation results. */
+export interface Hom004InvestigativeItem {
+  id: string;
+  elementType: Hom004CognitiveElementType;
+  index: number;
+  declared: Record<string, unknown>;
+  validationState: 'validated' | 'incongruent' | 'unverified';
+  incongruences: Hom004IncongruenceCode[];
+  locationState: Hom004LocationValidationState;
+  dependencies: string[];
+  candidates: Array<{
+    fileRef: string;
+    path: string;
+    line: number;
+    column: number | null;
+    snippet: string;
+    snippetTruncated: boolean;
+    methods: Array<'declared_file' | 'declared_location' | 'literal_identifier' | 'controlled_api_pattern' | 'deterministic_finding'>;
+    exactMentionMatches: number;
+    apiPatternMatches: number;
+    deterministicFindingRefs: string[];
+  }>;
+  investigation: { state: 'not_needed' | 'searched' | 'limited'; filesExamined: number; bytesExamined: number; methods: string[]; candidateLimitReached: boolean; limitations: string[] };
+}
+
 export interface Hom004AnalysisResult {
   schemaVersion: typeof HOM004_RESULT_SCHEMA_VERSION;
   inspectionId: string;
@@ -157,19 +191,25 @@ export interface Hom004AnalysisResult {
   failure: string | null;
   /** Safe, enum-only diagnostics for rejected model declarations; never includes raw response text or reference values. */
   validationDiagnostics: Array<{
-    rule: 'procedure_assessment_not_selected_or_duplicate' | 'procedure_reference_not_found' | 'model_procedure_coverage_without_evidence';
-    procedureId: string | null;
-    declaredState: 'addressed' | 'partial' | 'not_assessed' | null;
+    rule: Hom004IncongruenceCode;
+    elementType: Hom004CognitiveElementType;
+    itemId: string;
+    declaredState: string | null;
     fileRefCount: number;
     evidenceRefCount: number;
     deterministicFindingRefCount: number;
+    lineDeclared: boolean;
+    columnDeclared: boolean;
+    candidateCount: number;
   }>;
   summary: string;
   deterministicResults: InspectorResult[];
   context: { sha256: string; instructionsVersion: string; instructionsSha256: string; validatedProfile: 'vlg' | 'other'; remoteProcessingAuthorized: boolean; processingMode: 'remote' | 'local' | 'none'; packageContentProcessingAllowed: boolean; packageContentTransmissionAllowed: boolean;
-    procedures: Array<{ id: string; version: string; sha256: string; groupId: string | null; instructionState: 'delivered' | 'selected_not_confirmed' | 'omitted'; modelReportedCoverage: 'addressed' | 'partial' | 'not_assessed' | 'not_reported' | 'not_applicable'; rationale: string | null; fileRefs: string[]; evidenceRefs: string[]; deterministicFindingRefs: string[]; reason: string }>;
+    procedures: Array<{ id: string; version: string; sha256: string; groupId: string | null; instructionState: 'delivered' | 'selected_not_confirmed' | 'omitted'; modelReportedCoverage: 'addressed' | 'partial' | 'not_assessed' | 'not_reported' | 'not_applicable'; validationState: 'validated' | 'incongruent' | 'unverified' | 'not_reported'; incongruences: Hom004IncongruenceCode[]; rationale: string | null; fileRefs: string[]; evidenceRefs: string[]; deterministicFindingRefs: string[]; reason: string }>;
     files: Array<{ fileRef: string; path: string; sha256: string; bytes: number; contentType: 'text' | 'binary'; contentIncluded: boolean; disposition: 'included' | 'included_with_redactions' | 'omitted_binary' | 'omitted_remote_processing_unauthorized' | 'omitted_non_vlg_gitleaks_gate' | 'omitted_context_budget'; contentOmissionReason: string | null; redactionCount: number; truncated: false }>;
     includedFiles: number; omittedFiles: number; includedBytes: number; omittedBytes: number; deterministicFindingsIncluded: number; deterministicFindingsOmitted: number; redactedFiles: number; limitations: string[] };
+  investigativeItems: Hom004InvestigativeItem[];
+  investigationSummary: { totalElements: number; validatedElements: number; incongruentElements: number; unverifiedElements: number; investigativeOnlyElements: number; candidates: number; filesExamined: number; bytesExamined: number; limitsReached: boolean };
   findings: Hom004Finding[];
   behaviorAssessments: Array<{ topic: string; state: 'consistent' | 'concern' | 'unresolved' | 'not_applicable'; summary: string; fileRefs: string[]; evidenceRefs: string[] }>;
   uncertainties: string[];

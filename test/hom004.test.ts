@@ -26,9 +26,10 @@ const validPayload = JSON.stringify({ summary: 'Contextual analysis completed fo
 class MockProvider implements GeminiProvider {
   readonly providerId = 'vertex-ai' as const;
   readonly requests: AiProviderRequest[] = [];
+  countCalls = 0;
   private index = 0;
   constructor(private readonly responses: AiProviderResponse[]) {}
-  async countTokens(contents: Content[], tools: boolean, signal: AbortSignal, maxOutputTokens?: number): Promise<number> { void contents; void tools; void signal; void maxOutputTokens; return 500; }
+  async countTokens(contents: Content[], tools: boolean, signal: AbortSignal, maxOutputTokens?: number): Promise<number> { void contents; void tools; void signal; void maxOutputTokens; this.countCalls++; return 500; }
   async generate(request: AiProviderRequest): Promise<AiProviderResponse> {
     this.requests.push(request);
     const response = this.responses[this.index++];
@@ -80,6 +81,139 @@ function toolCall(fileRef: string, id: string): FunctionCall {
   return { id, name: 'request_complementary_analysis', args: { inspector: 'covil-ast', operation: 'analyze', scope: { fileRefs: [fileRef] }, justification: 'Clarify whether the selected source declares capabilities consistently.', question: 'What does the static capability analysis show for this file?' } };
 }
 
+function cognitivePayload(input: { findings?: unknown[]; behaviors?: unknown[]; procedures?: unknown[]; age?: Record<string, unknown>; summary?: string }): string {
+  return JSON.stringify({ summary: input.summary ?? 'The response records a bounded contextual observation.', findings: input.findings ?? [],
+    behaviorAssessments: input.behaviors ?? [], procedureAssessments: input.procedures ?? [], uncertainties: [], limitations: [],
+    ageRating: input.age ?? { suggested: 'none', descriptors: [], justification: 'No age classification is suggested.', confidence: 0 } });
+}
+
+function cognitiveFinding(fileRefs: string[], overrides: Record<string, unknown> = {}) {
+  return { kind: 'contextual_interpretation', category: 'behavior', title: 'TEST observation', severity: 'unknown', confidence: 0.4,
+    summary: 'TEST source includes eval and a synthetic behavior.', justification: 'This is a synthetic observation for validating local references.',
+    fileRefs, evidenceRefs: [], deterministicFindingRefs: [], ...overrides };
+}
+
+test('granular validation retains independent valid findings and records ambiguous-location candidates without rewriting declarations', async () => {
+  const fixture = await setup('CTRL-011');
+  try {
+    const round = await deterministic(fixture);
+    const context = buildAiContext({ inspectionId: 'granular-ambiguous', ingestion: fixture.ingestion, round, maxContextBytes: 384 * 1024, remoteProcessingAuthorized: true });
+    const source = context.files.find(item => item.path === 'src/unsafe.js')!;
+    const html = context.files.find(item => item.path === 'index.html')!;
+    const payload = cognitivePayload({ findings: [
+      cognitiveFinding([source.fileRef]),
+      cognitiveFinding([html.fileRef], { title: 'TEST location mismatch', summary: 'TEST observation concerns eval in source.', line: 999 }),
+    ] });
+    const provider = new MockProvider([{ text: payload, functionCalls: [] }]);
+    const result = await inspectWithGemini({ inspectionId: 'granular-ambiguous', ingestion: fixture.ingestion, deterministicRound: round, provider, configuration: config });
+    assert.equal(result.state, 'partial');
+    assert.equal(result.findings.length, 1);
+    assert.equal(result.findings[0]?.locations[0]?.fileRef, source.fileRef);
+    const item = result.investigativeItems.find(value => value.elementType === 'finding' && value.index === 1)!;
+    assert.equal(item.validationState, 'incongruent');
+    assert.equal(item.locationState, 'incongruent_with_candidates');
+    assert.deepEqual(item.declared.fileRefs, [html.fileRef]);
+    assert.equal(item.declared.line, 999);
+    assert.ok(item.incongruences.includes('line_not_found'));
+    assert.ok(item.incongruences.includes('location_reference_mismatch'));
+    assert.ok(item.candidates.some(candidate => candidate.fileRef === source.fileRef && candidate.line === 1));
+    assert.ok(item.candidates.every(candidate => candidate.fileRef !== html.fileRef || candidate.line !== 999));
+    assert.equal(result.investigationSummary.incongruentElements, 1);
+    assert.ok(result.investigationSummary.candidates >= 1);
+    assert.equal(provider.countCalls, 1);
+    assert.equal(provider.requests.length, 1, 'local matching does not call the model again');
+    assert.ok(isHom004AnalysisResult(result));
+  } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+});
+
+test('granular validator supports valid, missing, ambiguous, out-of-range and cross-file location investigations', async () => {
+  const fixture = await setup('CTRL-011');
+  try {
+    const round = await deterministic(fixture);
+    const context = buildAiContext({ inspectionId: 'location-matrix', ingestion: fixture.ingestion, round, maxContextBytes: 384 * 1024, remoteProcessingAuthorized: true });
+    const source = context.files.find(item => item.path === 'src/unsafe.js')!;
+    const html = context.files.find(item => item.path === 'index.html')!;
+    const run = (finding: unknown) => inspectWithGemini({ inspectionId: `loc-${Math.random().toString(16).slice(2)}`, ingestion: fixture.ingestion, deterministicRound: round,
+      provider: new MockProvider([{ text: cognitivePayload({ findings: [finding as never] }), functionCalls: [] }]), configuration: config });
+
+    const valid = await run(cognitiveFinding([source.fileRef], { line: 2, column: 1 }));
+    assert.equal(valid.investigativeItems.find(item => item.elementType === 'finding')?.locationState, 'original_validated');
+    assert.equal(valid.findings[0]?.locations[0]?.line, 2);
+
+    const noLocation = await run(cognitiveFinding([], { title: 'TEST unlocated observation', summary: 'TEST eval source.' }));
+    const noLocationItem = noLocation.investigativeItems.find(item => item.elementType === 'finding')!;
+    assert.equal(noLocationItem.locationState, 'not_provided');
+    assert.ok(noLocationItem.candidates.some(candidate => candidate.fileRef === source.fileRef), 'global literal search can help when the model supplied no file reference');
+    assert.ok(noLocationItem.incongruences.includes('finding_without_verifiable_reference'));
+
+    const ambiguous = await run(cognitiveFinding([source.fileRef, html.fileRef], { line: 2 }));
+    const ambiguousItem = ambiguous.investigativeItems.find(item => item.elementType === 'finding')!;
+    assert.ok(ambiguousItem.incongruences.includes('location_ambiguous'));
+    assert.equal(ambiguousItem.locationState, 'incongruent_with_candidates');
+    assert.ok(ambiguousItem.candidates.length >= 2, 'both TEST markers in the source are retained as candidates');
+
+    const missingFile = await run(cognitiveFinding(['file-99999'], { title: 'TEST missing file', summary: 'TEST source eval observation.' }));
+    const missingItem = missingFile.investigativeItems.find(item => item.elementType === 'finding')!;
+    assert.ok(missingItem.incongruences.includes('file_reference_not_found'));
+    assert.equal(missingItem.locationState, 'incongruent_with_candidates');
+    assert.ok(missingItem.candidates.some(candidate => candidate.fileRef === source.fileRef));
+
+    const missingLine = await run(cognitiveFinding([source.fileRef], { line: 999, title: 'TEST no matching position', summary: 'TEST eval source.' }));
+    const lineItem = missingLine.investigativeItems.find(item => item.elementType === 'finding')!;
+    assert.ok(lineItem.incongruences.includes('line_not_found'));
+    assert.ok(lineItem.candidates.some(candidate => candidate.fileRef === source.fileRef));
+
+    const missingColumn = await run(cognitiveFinding([source.fileRef], { line: 2, column: 500, title: 'TEST column', summary: 'TEST eval source.' }));
+    const columnItem = missingColumn.investigativeItems.find(item => item.elementType === 'finding')!;
+    assert.ok(columnItem.incongruences.includes('column_not_found'));
+    assert.ok(columnItem.candidates.some(candidate => candidate.fileRef === source.fileRef && candidate.line === 2));
+
+    const multipleIssues = await run(cognitiveFinding([source.fileRef], { line: 999, column: 500, evidenceRefs: ['evidence-invented'], deterministicFindingRefs: ['finding-invented'],
+      title: 'TEST multiple issues', summary: 'TEST eval source.' }));
+    const multipleItem = multipleIssues.investigativeItems.find(item => item.elementType === 'finding')!;
+    assert.ok(multipleItem.incongruences.includes('line_not_found'));
+    assert.equal(multipleItem.incongruences.includes('column_not_found'), false, 'a column cannot be checked when its declared line does not exist');
+    assert.ok(multipleItem.incongruences.includes('evidence_reference_not_found'));
+    assert.ok(multipleItem.incongruences.includes('deterministic_finding_reference_not_found'));
+    assert.ok(multipleIssues.validationDiagnostics.some(item => item.itemId === multipleItem.id && item.rule === 'evidence_reference_not_found'));
+
+    const crossFile = await run(cognitiveFinding([html.fileRef], { line: 999, title: 'TEST cross file', summary: 'TEST eval source.' }));
+    const crossItem = crossFile.investigativeItems.find(item => item.elementType === 'finding')!;
+    assert.ok(crossItem.candidates.some(candidate => candidate.fileRef === source.fileRef));
+    assert.ok(crossItem.incongruences.includes('location_reference_mismatch'));
+    assert.deepEqual(crossItem.declared.fileRefs, [html.fileRef]);
+  } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+});
+
+test('incongruent observations remain sanitized investigative-only data when deterministic search finds nothing', async () => {
+  const fixture = await setup('CTRL-009');
+  try {
+    const round = await deterministic(fixture);
+    const token = (await readZip(fixture.bytes)).get('assets/synthetic-credential.txt')!.toString('utf8').trim();
+    round.results.push({ inspector: 'gitleaks', version: '8.30.1', status: 'partial', inputSha256: round.objectSha256, configurationSha256: 'a'.repeat(64), rulesSha256: 'b'.repeat(64),
+      observedAt: new Date().toISOString(), durationMs: 1, findings: [{ kind: 'secret-indicator', value: token, location: { path: 'assets/synthetic-credential.txt' } }], coverage: { examined: 1, skipped: 0, basis: 'tool-reported' }, limitations: [], evidence: [] });
+    const refreshed = buildAiContext({ inspectionId: 'no-candidate', ingestion: fixture.ingestion, round, maxContextBytes: 384 * 1024, remoteProcessingAuthorized: true });
+    const fileRef = refreshed.files.find(item => item.path === 'index.html')!.fileRef;
+    const provider = new MockProvider([{ text: cognitivePayload({ findings: [cognitiveFinding([fileRef], { line: 99_999, title: 'zxqvnevermatchliteral', summary: 'zxqvnevermatchliteral', justification: 'zxqvnevermatchliteral' })],
+      age: { suggested: 'L', descriptors: ['language'], justification: 'A rating is declared without validated supporting context.', confidence: 0.7 } }), functionCalls: [] }]);
+    const result = await inspectWithGemini({ inspectionId: 'no-candidate', ingestion: fixture.ingestion, deterministicRound: round, provider, configuration: config });
+    const item = result.investigativeItems.find(value => value.elementType === 'finding')!;
+    assert.equal(item.validationState, 'incongruent');
+    assert.equal(item.locationState, 'incongruent_no_candidates');
+    assert.equal(item.candidates.length, 0);
+    assert.equal(result.findings.length, 0);
+    assert.ok(item.declared.summary === 'zxqvnevermatchliteral');
+    assert.equal(JSON.stringify(result).includes(token), false);
+    assert.equal(JSON.stringify(result).includes(token.slice(0, 8)), false);
+    assert.deepEqual(await readFile(join(fixture.directory, fixture.ingestion.receipt.quarantineId)), fixture.bytes);
+    assert.ok(result.deterministicResults.some(inspector => inspector.inspector === 'covil-ast'));
+    assert.equal(result.contextualAnalysisCompleted, false, 'the no-rating assertion is non-substantive if no other cognitive item validates');
+    assert.equal(result.investigationSummary.investigativeOnlyElements, 3, 'finding, dependent summary and unsupported rating remain for operator investigation');
+    assert.equal(provider.requests.length, 1);
+    assert.ok(isHom004AnalysisResult(result));
+  } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+});
+
 test('HOM-004 simulated pipeline preserves deterministic results and original VLG while redacting synthetic credentials', async () => {
   const fixture = await setup('CTRL-009');
   const provider = new MockProvider([{ text: validPayload, functionCalls: [], modelVersion: 'mock-stable' }]);
@@ -104,7 +238,7 @@ test('HOM-004 simulated pipeline preserves deterministic results and original VL
   } finally { await rm(fixture.directory, { recursive: true, force: true }); }
 });
 
-test('HOM-004 rejects malformed output and invented file references without dropping HOM-003 evidence', async () => {
+test('HOM-004 rejects globally malformed output but retains invented references as investigative data', async () => {
   const fixture = await setup();
   try {
     const round = await deterministic(fixture);
@@ -117,14 +251,17 @@ test('HOM-004 rejects malformed output and invented file references without drop
     const invented = JSON.stringify({ summary: 'A contextual finding is offered.', findings: [{ kind: 'unconfirmed_hypothesis', category: 'behavior', title: 'Unknown', severity: 'unknown', confidence: 0.2, summary: 'A possible issue.', justification: 'The response invents an unavailable file reference.', fileRefs: ['file-99999'], evidenceRefs: [], deterministicFindingRefs: [] }], behaviorAssessments: [], uncertainties: [], limitations: [], ageRating: { suggested: 'none', descriptors: [], justification: 'No rating.', confidence: 0 } });
     assert.ok(ref);
     const invalidReference = await inspectWithGemini({ inspectionId: 'invented-ref', ingestion: fixture.ingestion, deterministicRound: round, provider: new MockProvider([{ text: invented, functionCalls: [] }]), configuration: config });
-    assert.equal(invalidReference.state, 'failed');
-    assert.equal(invalidReference.failure, 'model_reference_not_found');
+    assert.equal(invalidReference.state, 'partial');
+    assert.equal(invalidReference.failure, null);
     assert.ok(isHom004AnalysisResult(invalidReference));
     assert.equal(invalidReference.deterministicResults.length, round.results.length);
+    assert.equal(invalidReference.findings.length, 0);
+    assert.equal(invalidReference.investigativeItems.find(item => item.elementType === 'finding')?.validationState, 'incongruent');
+    assert.ok(invalidReference.validationDiagnostics.some(item => item.rule === 'file_reference_not_found'));
   } finally { await rm(fixture.directory, { recursive: true, force: true }); }
 });
 
-test('localized unsupported procedure coverage is diagnosed without recovering the response or losing deterministic evidence', async () => {
+test('localized unsupported procedure coverage is preserved while independent valid observations survive', async () => {
   const fixture = await setup('CTRL-009');
   try {
     const round = await deterministic(fixture);
@@ -143,11 +280,16 @@ test('localized unsupported procedure coverage is diagnosed without recovering t
       behaviorAssessments: [], uncertainties: [], limitations: [], ageRating: { suggested: 'none', descriptors: [], justification: 'No rating is suggested.', confidence: 0 } });
     const provider = new MockProvider([{ text: payload, functionCalls: [] }]);
     const result = await inspectWithGemini({ inspectionId: 'coverage-diagnostic', ingestion: fixture.ingestion, deterministicRound: round, provider, configuration: config });
-    assert.equal(result.state, 'failed');
-    assert.equal(result.failure, 'model_procedure_coverage_without_evidence');
-    assert.deepEqual(result.validationDiagnostics, [{ rule: 'model_procedure_coverage_without_evidence', procedureId: 'secret-analysis',
-      declaredState: 'addressed', fileRefCount: 0, evidenceRefCount: 0, deterministicFindingRefCount: 0 }]);
-    assert.equal(result.findings.length, 0, 'current behavior fails closed rather than salvaging an independent observation');
+    assert.equal(result.state, 'partial');
+    assert.equal(result.failure, null);
+    assert.deepEqual(result.validationDiagnostics.map(({ rule, elementType, declaredState, fileRefCount, evidenceRefCount, deterministicFindingRefCount }) =>
+      ({ rule, elementType, declaredState, fileRefCount, evidenceRefCount, deterministicFindingRefCount })), [
+      { rule: 'procedure_addressed_without_verifiable_reference', elementType: 'procedure_assessment', declaredState: 'addressed', fileRefCount: 0, evidenceRefCount: 0, deterministicFindingRefCount: 0 },
+      { rule: 'summary_depends_on_incongruent_elements', elementType: 'summary', declaredState: null, fileRefCount: 0, evidenceRefCount: 0, deterministicFindingRefCount: 0 },
+    ]);
+    assert.equal(result.findings.length, 1, 'independent verified observations remain available');
+    assert.equal(result.context.procedures.find(item => item.id === 'secret-analysis')?.validationState, 'incongruent');
+    assert.equal(result.investigativeItems.find(item => item.elementType === 'procedure_assessment')?.declared.state, 'addressed');
     assert.deepEqual(result.deterministicResults.map(item => item.inspector), round.results.map(item => item.inspector));
     const observable = JSON.stringify({ result, request: provider.requests });
     assert.equal(observable.includes(secret), false);
@@ -165,9 +307,8 @@ test('procedure reference diagnostics omit invented reference values and partial
       ageRating: { suggested: 'none', descriptors: [], justification: 'No rating.', confidence: 0 } });
     const rejected = await inspectWithGemini({ inspectionId: 'invented-procedure-ref', ingestion: fixture.ingestion, deterministicRound: round,
       provider: new MockProvider([{ text: invented, functionCalls: [] }]), configuration: config });
-    assert.equal(rejected.failure, 'model_reference_not_found');
-    assert.deepEqual(rejected.validationDiagnostics, [{ rule: 'procedure_reference_not_found', procedureId: 'secret-analysis',
-      declaredState: 'addressed', fileRefCount: 1, evidenceRefCount: 0, deterministicFindingRefCount: 0 }]);
+    assert.equal(rejected.state, 'partial');
+    assert.equal(rejected.validationDiagnostics[0]?.rule, 'file_reference_not_found');
     assert.equal(JSON.stringify(rejected.validationDiagnostics).includes('file-99999'), false);
 
     const partial = JSON.stringify({ summary: 'Evidence is insufficient for the selected procedure.', procedureAssessments: [{ procedureId: 'secret-analysis', state: 'partial',
@@ -205,10 +346,57 @@ test('procedure assessment may cite an existing deterministic finding, while inv
 
     const rejected = await inspectWithGemini({ inspectionId: 'procedure-deterministic-ref-invalid', ingestion: fixture.ingestion, deterministicRound: round,
       provider: new MockProvider([{ text: payload('finding-gitleaks-9999'), functionCalls: [] }]), configuration: config });
-    assert.equal(rejected.failure, 'model_reference_not_found');
-    assert.deepEqual(rejected.validationDiagnostics, [{ rule: 'procedure_reference_not_found', procedureId: 'capability-analysis',
-      declaredState: 'addressed', fileRefCount: 0, evidenceRefCount: 0, deterministicFindingRefCount: 1 }]);
+    assert.equal(rejected.state, 'partial');
+    assert.equal(rejected.validationDiagnostics[0]?.rule, 'deterministic_finding_reference_not_found');
+    assert.equal(rejected.validationDiagnostics[0]?.elementType, 'procedure_assessment');
+    assert.equal(rejected.validationDiagnostics[0]?.deterministicFindingRefCount, 1);
     assert.equal(JSON.stringify(rejected.validationDiagnostics).includes('finding-gitleaks-9999'), false);
+  } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+});
+
+test('a cognitive finding may rely on an existing deterministic finding; the reference remains an attribution, not proof of pertinence', async () => {
+  const fixture = await setup('CTRL-012');
+  try {
+    const round = await deterministic(fixture);
+    round.results[0]!.findings.push({ kind: 'capability-reference', value: 'camera', location: { path: 'src/capability.js', line: 2 }, declared: false });
+    const context = buildAiContext({ inspectionId: 'finding-deterministic-ref', ingestion: fixture.ingestion, round, maxContextBytes: 384 * 1024, remoteProcessingAuthorized: true });
+    const findingRef = [...context.deterministicFindingRefs][0]!;
+    const payload = cognitivePayload({ findings: [cognitiveFinding([], { title: 'Undeclared capability indicator', summary: 'A deterministic capability indicator is relevant to this observation.',
+      fileRefs: [], evidenceRefs: [], deterministicFindingRefs: [findingRef] })] });
+    const result = await inspectWithGemini({ inspectionId: 'finding-deterministic-ref', ingestion: fixture.ingestion, deterministicRound: round,
+      provider: new MockProvider([{ text: payload, functionCalls: [] }]), configuration: config });
+    assert.equal(result.findings.length, 1);
+    assert.deepEqual(result.findings[0]?.deterministicFindingRefs, [findingRef]);
+    assert.equal(result.findings[0]?.locations.length, 0);
+    assert.equal(result.investigativeItems.find(item => item.elementType === 'finding')?.locationState, 'not_provided');
+    const sourceRef = context.files.find(file => file.path === 'src/capability.js')!.fileRef;
+    const searched = await inspectWithGemini({ inspectionId: 'finding-deterministic-candidate', ingestion: fixture.ingestion, deterministicRound: round,
+      provider: new MockProvider([{ text: cognitivePayload({ findings: [cognitiveFinding([sourceRef], { line: 999, title: 'camera capability', summary: 'camera capability declaration.' })] }), functionCalls: [] }]), configuration: config });
+    const candidate = searched.investigativeItems.find(item => item.elementType === 'finding')?.candidates.find(item => item.fileRef === sourceRef && item.line === 2);
+    assert.ok(candidate?.deterministicFindingRefs.includes(findingRef), 'a candidate is cross-referenced to the existing AST finding without confirming the model interpretation');
+    assert.equal(searched.findings.length, 0);
+    assert.ok(isHom004AnalysisResult(result));
+  } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+});
+
+test('investigation treats model regex-like text as inert literals and preserves candidate ranking evidence', async () => {
+  const fixture = await setup('CTRL-011');
+  try {
+    const round = await deterministic(fixture);
+    const context = buildAiContext({ inspectionId: 'regex-inert', ingestion: fixture.ingestion, round, maxContextBytes: 384 * 1024, remoteProcessingAuthorized: true });
+    const html = context.files.find(item => item.path === 'index.html')!;
+    const started = Date.now();
+    const result = await inspectWithGemini({ inspectionId: 'regex-inert', ingestion: fixture.ingestion, deterministicRound: round,
+      provider: new MockProvider([{ text: cognitivePayload({ findings: [cognitiveFinding([html.fileRef], { line: 999, title: 'TEST /((a+)+)$/', summary: 'TEST eval; treat /((a+)+)$/ as inert text.' })] }), functionCalls: [] }]), configuration: config });
+    assert.ok(Date.now() - started < 1500, 'model-provided regex syntax is never compiled or executed');
+    const item = result.investigativeItems.find(value => value.elementType === 'finding')!;
+    assert.ok(item.candidates.length > 0);
+    assert.equal(item.candidates[0]?.line, 2, 'candidate ordering ranks the line with more exact deterministic indicators first');
+    assert.ok(item.candidates.every(candidate => candidate.methods.includes('literal_identifier')));
+    assert.equal(item.declared.line, 999);
+    assert.equal(result.findings.length, 0);
+    assert.ok(item.investigation.bytesExamined <= 2 * 1024 * 1024);
+    assert.ok(item.investigation.filesExamined <= 128);
   } finally { await rm(fixture.directory, { recursive: true, force: true }); }
 });
 
@@ -232,12 +420,15 @@ test('unconfirmed hypotheses remain contextual data and unsupported standalone a
     assert.equal(result.institutionalSufficiency, 'not_assessed_by_hom004');
     assert.deepEqual(result.deterministicResults.map(item => item.inspector), round.results.map(item => item.inspector));
 
-    const unsupportedRating = JSON.stringify({ summary: 'No content supports an age suggestion.', findings: [], behaviorAssessments: [], uncertainties: [], limitations: [],
-      ageRating: { suggested: 'L', descriptors: ['language'], justification: 'There is no age-related content available.', confidence: 0.9 } });
+    const unsupportedRating = cognitivePayload({ summary: 'No content supports an age suggestion.', findings: [cognitiveFinding([])],
+      age: { suggested: 'L', descriptors: ['language'], justification: 'There is no age-related content available.', confidence: 0.9 } });
     const rejectedRating = await inspectWithGemini({ inspectionId: 'unsupported-age-rating', ingestion: fixture.ingestion, deterministicRound: round,
       provider: new MockProvider([{ text: unsupportedRating, functionCalls: [] }]), configuration: config });
-    assert.equal(rejectedRating.state, 'failed');
-    assert.equal(rejectedRating.failure, 'unsupported_age_rating_suggestion');
+    assert.equal(rejectedRating.state, 'partial');
+    assert.equal(rejectedRating.failure, 'no_cognitive_elements_validated');
+    assert.equal(rejectedRating.ageRating.suggested, 'none');
+    assert.ok(rejectedRating.investigativeItems.some(item => item.elementType === 'age_rating' && item.validationState === 'incongruent'));
+    assert.ok(rejectedRating.investigativeItems.find(item => item.elementType === 'age_rating')?.incongruences.includes('depends_on_incongruent_element'));
     assert.deepEqual(rejectedRating.deterministicResults.map(item => item.inspector), round.results.map(item => item.inspector));
   } finally { await rm(fixture.directory, { recursive: true, force: true }); }
 });
@@ -774,7 +965,15 @@ test('integrated report checkpoints simulated provider gates, HTTP failures, inv
 
 test('integrated acceptance separates Gitleaks execution, detection, coverage and authorized-content sanitization', () => {
   const report = newIntegratedTestReport({ sourceCommit: 'b'.repeat(40), project: 'covil-test-project', location: 'global', model: DEFAULT_GEMINI_MODEL });
+  assert.equal(report.schemaVersion, 'covil.hom004.integrated-test-report/5');
+  report.privacy.includedBytes = 1234; report.privacy.omittedBytes = 56;
+  report.hom004.state = 'partial'; report.hom004.resultSchemaValid = true; report.hom004.referencesValid = false;
   report.acceptance = initialAcceptance();
+  updateIntegratedAcceptance(report);
+  assert.equal(report.acceptance.find(item => item.criterion === 'hom004_result_schema_and_references_valid')?.state, 'not_satisfied', 'localized invalid references are reported even when the result is partial rather than globally failed');
+  report.hom004.referencesValid = true;
+  updateIntegratedAcceptance(report);
+  assert.equal(report.acceptance.find(item => item.criterion === 'hom004_result_schema_and_references_valid')?.state, 'satisfied');
   report.package.validatedFileCount = 6;
   report.inspectors.gitleaks = { state: 'partial', version: '8.30.1', durationMs: 12,
     coverage: { examined: 0, skipped: 0, basis: 'unknown' }, limitations: ['tool_does_not_report_complete_file_coverage'],
@@ -956,6 +1155,8 @@ test('opt-in real Vertex/HOM-003 test is disabled unless operator selects it and
           report.privacy.includedFiles = context.files.filter(file => file.contentIncluded).length;
           report.privacy.redactedFiles = context.redactedFiles;
           report.privacy.omittedFiles = context.files.filter(file => !file.contentIncluded).length;
+          report.privacy.includedBytes = context.includedBytes;
+          report.privacy.omittedBytes = context.omittedBytes;
           report.privacy.fragmentGate = fragmentFound ? 'blocked' : 'passed'; report.privacy.secretFragmentsObserved = fragmentFound ? 1 : 0;
           const gitleaks = round.results.find(item => item.inspector === 'gitleaks');
           report.privacy.gitleaksState = gitleaks?.status ?? null; report.privacy.gitleaksFindings = gitleaks?.findings.length ?? null;
@@ -969,6 +1170,9 @@ test('opt-in real Vertex/HOM-003 test is disabled unless operator selects it and
           const analysis = event.contextualAnalysis;
           report.hom004.state = analysis.state; report.hom004.failureCode = safeReportCode(analysis.failure);
           report.hom004.validationDiagnostics = analysis.validationDiagnostics.map(item => ({ ...item }));
+          report.hom004.investigationSummary = { ...analysis.investigationSummary };
+          report.hom004.procedures = analysis.context.procedures.map(item => ({ id: item.id, instructionState: item.instructionState,
+            declaredCoverage: item.modelReportedCoverage, validationState: item.validationState, incongruences: [...item.incongruences] }));
           report.hom004.resultSchemaValid = isHom004AnalysisResult(analysis);
           report.hom004.ageRating = analysis.contextualAnalysisCompleted ? analysis.ageRating.suggested : null;
           report.hom004.budget = JSON.parse(JSON.stringify(analysis.metrics.budget)) as unknown;
@@ -981,7 +1185,14 @@ test('opt-in real Vertex/HOM-003 test is disabled unless operator selects it and
             const behaviorsValid = analysis.behaviorAssessments.every(item => item.fileRefs.every(fileExists) && item.evidenceRefs.every(ref => context.evidenceRefs.has(ref)));
             const proceduresValid = analysis.context.procedures.every(item => item.fileRefs.every(fileExists) && item.evidenceRefs.every(ref => context.evidenceRefs.has(ref)) &&
               item.deterministicFindingRefs.every(ref => context.deterministicFindingRefs.has(ref)));
-            report.hom004.referencesValid = findingsValid && behaviorsValid && proceduresValid;
+            const declarationsValid = analysis.investigativeItems.every(item => {
+              const declared = item.declared;
+              const refsExist = (name: 'fileRefs' | 'evidenceRefs' | 'deterministicFindingRefs', valid: (ref: string) => boolean) =>
+                !Array.isArray(declared[name]) || (declared[name] as unknown[]).every(ref => typeof ref === 'string' && valid(ref));
+              return refsExist('fileRefs', fileExists) && refsExist('evidenceRefs', ref => context.evidenceRefs.has(ref)) &&
+                refsExist('deterministicFindingRefs', ref => context.deterministicFindingRefs.has(ref)) && item.candidates.every(candidate => fileExists(candidate.fileRef) && candidate.deterministicFindingRefs.every(ref => context.deterministicFindingRefs.has(ref)));
+            });
+            report.hom004.referencesValid = findingsValid && behaviorsValid && proceduresValid && declarationsValid;
           } else if (analysis.failure && /^(?:model_reference|model_finding_without_verifiable_reference|model_location_reference|model_concern_without_verifiable_reference|model_procedure_assessment|model_procedure_coverage)/.test(analysis.failure)) {
             report.hom004.referencesValid = false;
           }

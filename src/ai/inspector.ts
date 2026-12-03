@@ -9,7 +9,7 @@ import type { LocalRound } from '../deterministic/local-round.js';
 import type { IngestionResult } from '../ingest.js';
 import { buildAiContext, sanitizeModelText, sanitizePackageDerivedText, type BuiltAiContext } from './context.js';
 import { AiInspectionBudget } from './budget.js';
-import { DEFAULT_GEMINI_CONFIGURATION, HOM004_POLICY_VERSION, HOM004_PROMPT_VERSION, HOM004_RESULT_SCHEMA_VERSION, type AiProvider, type AiProviderResponse, type ComplementaryRecord, type ComplementaryRequest, type GeminiConfiguration, type Hom004AnalysisResult, type Hom004Finding, sha256Hex, summarizeInspectorResult, validateGeminiConfiguration } from './contracts.js';
+import { DEFAULT_GEMINI_CONFIGURATION, HOM004_POLICY_VERSION, HOM004_PROMPT_VERSION, HOM004_RESULT_SCHEMA_VERSION, type AiProvider, type AiProviderResponse, type ComplementaryRecord, type ComplementaryRequest, type GeminiConfiguration, type Hom004AnalysisResult, type Hom004Finding, type Hom004InvestigativeItem, type Hom004IncongruenceCode, type Hom004LocationValidationState, sha256Hex, summarizeInspectorResult, validateGeminiConfiguration } from './contracts.js';
 import { HOM004_POLICY_TEXT, PROMPT_SHA256 } from './prompt.js';
 import { selectProcedures, type ProcedurePlan } from './procedures.js';
 
@@ -22,27 +22,291 @@ const validateResultSchema = resultValidator.compile(resultSchema);
 const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 const MAX_RETRIEVAL_BYTES_PER_OPERATION = 64 * 1024;
 const MAX_RETRIEVAL_BYTES_TOTAL = 128 * 1024;
-const PROCEDURE_IDS = new Set(['general-analysis', 'data-flow', 'network-access', 'capability-analysis', 'code-obfuscation', 'behavioral-analysis', 'dependency-analysis', 'secret-analysis', 'age-rating', 'consolidation']);
+type CognitiveValidationDiagnostic = Hom004AnalysisResult['validationDiagnostics'][number];
 
-type ProcedureValidationDiagnostic = Hom004AnalysisResult['validationDiagnostics'][number];
+const MAX_INVESTIGATION_FILES = 128;
+const MAX_INVESTIGATION_FILE_BYTES = 256 * 1024;
+const MAX_INVESTIGATION_BYTES = 2 * 1024 * 1024;
+const MAX_INVESTIGATION_MS = 200;
+const MAX_CANDIDATES_PER_ITEM = 5;
+const MAX_COGNITIVE_ITEMS = 256;
+const API_INDICATORS: Array<{ id: string; pattern: RegExp }> = [
+  { id: 'fetch', pattern: /\bfetch\s*\(/g }, { id: 'xhr', pattern: /\bXMLHttpRequest\b/g },
+  { id: 'websocket', pattern: /\bWebSocket\s*\(/g }, { id: 'send-beacon', pattern: /\bsendBeacon\s*\(/g },
+  { id: 'event-source', pattern: /\bEventSource\s*\(/g }, { id: 'node-http', pattern: /\bhttps?\.(?:request|get)\s*\(/g },
+];
+const STOP_TERMS = new Set(['the', 'and', 'for', 'with', 'from', 'this', 'that', 'into', 'when', 'where', 'file', 'code', 'uses', 'used', 'does', 'not', 'may', 'can', 'could', 'should', 'would', 'network', 'data', 'possible', 'behavior', 'external', 'package', 'evidence']);
+type ItemCheck = { item: Hom004InvestigativeItem; diagnostic: CognitiveValidationDiagnostic[]; clean: Record<string, unknown> };
 
-class ModelPayloadValidationError extends Error {
-  constructor(code: string, readonly diagnostic: ProcedureValidationDiagnostic) { super(code); }
+function refs(value: unknown, name: 'fileRefs' | 'evidenceRefs' | 'deterministicFindingRefs'): string[] {
+  return Array.isArray((value as Record<string, unknown> | null)?.[name]) ? (value as Record<string, unknown>)[name] as string[] : [];
 }
 
-function procedureValidationDiagnostic(rule: ProcedureValidationDiagnostic['rule'], assessment: Record<string, unknown>): ProcedureValidationDiagnostic {
-  const id = assessment.procedureId;
-  const state = assessment.state;
-  const fileRefs = Array.isArray(assessment.fileRefs) ? assessment.fileRefs : [];
-  const evidenceRefs = Array.isArray(assessment.evidenceRefs) ? assessment.evidenceRefs : [];
-  const deterministicFindingRefs = Array.isArray(assessment.deterministicFindingRefs) ? assessment.deterministicFindingRefs : [];
-  return { rule, procedureId: typeof id === 'string' && PROCEDURE_IDS.has(id) ? id : null,
-    declaredState: state === 'addressed' || state === 'partial' || state === 'not_assessed' ? state : null,
-    fileRefCount: fileRefs.length, evidenceRefCount: evidenceRefs.length, deterministicFindingRefCount: deterministicFindingRefs.length };
+function safeDeclaration(value: Record<string, unknown>, context: BuiltAiContext): Record<string, unknown> {
+  return sanitizeDeep(value, context) as Record<string, unknown>;
 }
 
-function diagnosticsForValidationError(error: unknown): ProcedureValidationDiagnostic[] {
-  return error instanceof ModelPayloadValidationError ? [error.diagnostic] : [];
+function diagnosticFor(item: Hom004InvestigativeItem, rule: Hom004IncongruenceCode, declaredState: string | null,
+  counts: { fileRefCount: number; evidenceRefCount: number; deterministicFindingRefCount: number; lineDeclared: boolean; columnDeclared: boolean }): CognitiveValidationDiagnostic {
+  return { rule, elementType: item.elementType, itemId: item.id, declaredState, ...counts, candidateCount: item.candidates.length };
+}
+
+function makeInvestigativeItem(input: { id: string; elementType: Hom004InvestigativeItem['elementType']; index: number; declared: Record<string, unknown>;
+  context: BuiltAiContext; initialRules?: Hom004IncongruenceCode[]; locationState?: Hom004LocationValidationState; dependencies?: string[] }): ItemCheck {
+  const clean = safeDeclaration(input.declared, input.context);
+  const item: Hom004InvestigativeItem = { id: input.id, elementType: input.elementType, index: input.index, declared: clean,
+    validationState: input.initialRules?.length ? 'incongruent' : 'validated', incongruences: [...new Set(input.initialRules ?? [])],
+    locationState: input.locationState ?? 'not_applicable', dependencies: input.dependencies ?? [], candidates: [],
+    investigation: { state: 'not_needed', filesExamined: 0, bytesExamined: 0, methods: [], candidateLimitReached: false, limitations: [] } };
+  const fileRefs = refs(input.declared, 'fileRefs'); const evidenceRefs = refs(input.declared, 'evidenceRefs'); const deterministicFindingRefs = refs(input.declared, 'deterministicFindingRefs');
+  const state = typeof input.declared.state === 'string' ? input.declared.state : null;
+  return { item, clean, diagnostic: item.incongruences.map(rule => diagnosticFor(item, rule, state, {
+    fileRefCount: fileRefs.length, evidenceRefCount: evidenceRefs.length, deterministicFindingRefCount: deterministicFindingRefs.length,
+    lineDeclared: Number.isSafeInteger(input.declared.line), columnDeclared: Number.isSafeInteger(input.declared.column) })) };
+}
+
+function validateReferenceSets(input: { item: Hom004InvestigativeItem; declared: Record<string, unknown>; context: BuiltAiContext; kinds: Array<'fileRefs' | 'evidenceRefs' | 'deterministicFindingRefs'> }): Hom004IncongruenceCode[] {
+  const { item, declared, context, kinds } = input; const problems: Hom004IncongruenceCode[] = [];
+  for (const kind of kinds) {
+    const values = refs(declared, kind);
+    const exists = kind === 'fileRefs' ? (value: string) => context.fileByRef.has(value)
+      : kind === 'evidenceRefs' ? (value: string) => context.evidenceRefs.has(value) : (value: string) => context.deterministicFindingRefs.has(value);
+    if (values.some(value => !exists(value))) problems.push(kind === 'fileRefs' ? 'file_reference_not_found' : kind === 'evidenceRefs' ? 'evidence_reference_not_found' : 'deterministic_finding_reference_not_found');
+  }
+  item.incongruences.push(...problems.filter(problem => !item.incongruences.includes(problem)));
+  return problems;
+}
+
+function mentionedTerms(declared: Record<string, unknown>): string[] {
+  const text = ['title', 'category', 'summary', 'justification', 'rationale', 'topic'].map(key => declared[key]).filter((value): value is string => typeof value === 'string').join('\n');
+  const terms = new Set<string>();
+  for (const match of text.matchAll(/[$A-Za-z_][$\w]{2,}/g)) {
+    const term = match[0]; if (term.length >= 4 && term.length <= 48 && !STOP_TERMS.has(term.toLowerCase())) terms.add(term);
+    if (terms.size >= 12) break;
+  }
+  return [...terms];
+}
+
+interface InvestigationBudget { startedAt: number; filesExamined: number; bytesExamined: number; candidatesEmitted: number; deterministicByPathLine: Map<string, string[]>; fileMetadataByRef: Map<string, BuiltAiContext['files'][number]> }
+
+function* orderedTextFiles(context: BuiltAiContext, metadata: Map<string, BuiltAiContext['files'][number]>, declaredFileRefs: string[]): Generator<{ fileRef: string; path: string; bytes: Buffer; redactedText: string }, void, undefined> {
+  const emitted = new Set<string>();
+  const emit = function* (entry: BuiltAiContext['files'][number]): Generator<{ fileRef: string; path: string; bytes: Buffer; redactedText: string }, void, undefined> {
+    if (emitted.has(entry.fileRef) || entry.contentType !== 'text') return;
+    const file = context.fileByRef.get(entry.fileRef);
+    if (!file || file.redactedText === null) return;
+    emitted.add(entry.fileRef);
+    yield { fileRef: entry.fileRef, path: entry.path, bytes: file.bytes, redactedText: file.redactedText };
+  };
+  for (const ref of declaredFileRefs) { const entry = metadata.get(ref); if (entry) yield* emit(entry); }
+  for (const entry of context.files) yield* emit(entry);
+}
+
+function investigateLocation(input: { check: ItemCheck; budget: InvestigationBudget; context: BuiltAiContext; declaredFileRefs: string[]; line?: number; column?: number; locationIncongruent?: boolean }): void {
+  const { check, budget, context, declaredFileRefs, line, column } = input;
+  const locationIncongruent = input.locationIncongruent ?? true;
+  const filesAtStart = budget.filesExamined; const bytesAtStart = budget.bytesExamined;
+  const terms = mentionedTerms(check.clean);
+  const hits = new Map<string, { line: number; column: number | null; snippet: string; snippetTruncated: boolean; methods: Set<Hom004InvestigativeItem['candidates'][number]['methods'][number]>; exact: number; api: number; findings: string[] }>();
+  let candidateLimitReached = false; let limited = false;
+  const methods = new Set<string>();
+  for (const entry of orderedTextFiles(context, budget.fileMetadataByRef, declaredFileRefs)) {
+    if (budget.filesExamined >= MAX_INVESTIGATION_FILES || budget.bytesExamined >= MAX_INVESTIGATION_BYTES || budget.candidatesEmitted >= 50 || performance.now() - budget.startedAt >= MAX_INVESTIGATION_MS) { limited = true; break; }
+    if (entry.bytes.length > MAX_INVESTIGATION_FILE_BYTES) { limited = true; continue; }
+    const text = entry.redactedText; const bytes = Buffer.byteLength(text);
+    if (bytes > MAX_INVESTIGATION_BYTES - budget.bytesExamined) { limited = true; break; }
+    budget.filesExamined++; budget.bytesExamined += bytes;
+    const lines = text.split('\n');
+    const addHit = (lineNumber: number, foundColumn: number | null, method: Hom004InvestigativeItem['candidates'][number]['methods'][number], exact: number, api: number) => {
+      if (lineNumber < 1 || lineNumber > lines.length) return;
+      const key = `${entry.fileRef}:${lineNumber}`; const rawSnippet = lines[lineNumber - 1]!;
+      const sanitized = sanitizePackageDerivedText(rawSnippet, context);
+      const trimmed = sanitized.length > 240 ? `${sanitized.slice(0, 240)}` : sanitized;
+      const previous = hits.get(key) ?? { line: lineNumber, column: null, snippet: trimmed, snippetTruncated: sanitized.length > 240, methods: new Set(), exact: 0, api: 0, findings: budget.deterministicByPathLine.get(`${entry.path}\0${lineNumber}`) ?? [] };
+      if (foundColumn !== null && (previous.column === null || foundColumn < previous.column)) previous.column = foundColumn;
+      previous.methods.add(method); previous.exact = Math.max(previous.exact, exact); previous.api = Math.max(previous.api, api);
+      const deterministic = budget.deterministicByPathLine.get(`${entry.path}\0${lineNumber}`) ?? [];
+      previous.findings = [...new Set([...previous.findings, ...deterministic])].sort(); hits.set(key, previous);
+      methods.add(method);
+    };
+    if (declaredFileRefs.includes(entry.fileRef) && line !== undefined) {
+      const from = Math.max(1, line - 2); const to = Math.min(lines.length, line + 2);
+      for (let current = from; current <= to; current++) addHit(current, current === line && column !== undefined ? column : null, current === line ? 'declared_location' : 'declared_file', 0, 0);
+    }
+    for (let index = 0; index < lines.length; index++) {
+      if ((index & 255) === 0 && performance.now() - budget.startedAt >= MAX_INVESTIGATION_MS) { limited = true; break; }
+      const current = index + 1; const textLine = lines[index]!;
+      let exactMatches = 0; let firstColumn: number | null = null;
+      for (const term of terms) { const at = textLine.indexOf(term); if (at >= 0) { exactMatches++; firstColumn ??= at + 1; } }
+      let apiMatches = 0; let apiColumn: number | null = null;
+      for (const indicator of API_INDICATORS) { indicator.pattern.lastIndex = 0; const match = indicator.pattern.exec(textLine); if (match) { apiMatches++; apiColumn ??= match.index + 1; } }
+      if (exactMatches) addHit(current, firstColumn, 'literal_identifier', exactMatches, 0);
+      if (apiMatches) addHit(current, apiColumn, 'controlled_api_pattern', exactMatches, apiMatches);
+      if ((budget.deterministicByPathLine.get(`${entry.path}\0${current}`) ?? []).length) addHit(current, firstColumn, 'deterministic_finding', exactMatches, apiMatches);
+    }
+  }
+  const ordered = [...hits.entries()].sort((a, b) => {
+      const A = a[1]; const B = b[1]; return B.api - A.api || B.exact - A.exact || Number(B.methods.has('declared_location')) - Number(A.methods.has('declared_location')) || Number(B.methods.has('declared_file')) - Number(A.methods.has('declared_file')) || B.findings.length - A.findings.length || a[0].localeCompare(b[0]);
+    });
+  candidateLimitReached = ordered.length > MAX_CANDIDATES_PER_ITEM;
+  if (budget.candidatesEmitted + Math.min(ordered.length, MAX_CANDIDATES_PER_ITEM) > 50) { candidateLimitReached = true; limited = true; }
+  check.item.candidates = ordered.slice(0, MAX_CANDIDATES_PER_ITEM).map(([key, candidate]) => {
+    const fileRef = key.slice(0, key.lastIndexOf(':')); const file = context.fileByRef.get(fileRef)!;
+    const path = context.sensitivePaths.has(file.path) ? '[REDACTED_GITLEAKS_PATH]' : sanitizePackageDerivedText(file.path, context);
+    return { fileRef, path, line: candidate.line, column: candidate.column, snippet: candidate.snippet, snippetTruncated: candidate.snippetTruncated,
+      methods: [...candidate.methods].sort(), exactMentionMatches: candidate.exact, apiPatternMatches: candidate.api, deterministicFindingRefs: candidate.findings };
+  });
+  budget.candidatesEmitted += check.item.candidates.length;
+  check.item.investigation = { state: limited ? 'limited' : 'searched', filesExamined: budget.filesExamined - filesAtStart, bytesExamined: budget.bytesExamined - bytesAtStart, methods: [...methods].sort(), candidateLimitReached,
+    limitations: [...(limited ? ['investigation_budget_reached'] : []), ...(terms.length === 0 ? ['no_safe_literal_terms_extracted'] : [])] };
+  if (locationIncongruent) check.item.locationState = check.item.candidates.length ? 'incongruent_with_candidates' : 'incongruent_no_candidates';
+  if (locationIncongruent && check.item.candidates.some(candidate => !declaredFileRefs.includes(candidate.fileRef))) {
+    if (!check.item.incongruences.includes('location_reference_mismatch')) check.item.incongruences.push('location_reference_mismatch');
+  }
+  for (const rule of check.item.incongruences) check.diagnostic.push(diagnosticFor(check.item, rule, typeof check.clean.state === 'string' ? check.clean.state : null, {
+    fileRefCount: refs(check.clean, 'fileRefs').length, evidenceRefCount: refs(check.clean, 'evidenceRefs').length,
+    deterministicFindingRefCount: refs(check.clean, 'deterministicFindingRefs').length, lineDeclared: Number.isSafeInteger(check.clean.line),
+    columnDeclared: Number.isSafeInteger(check.clean.column) }));
+}
+
+function granularPayload(payload: Record<string, unknown>, context: BuiltAiContext, round: LocalRound): {
+  normalized: Pick<Hom004AnalysisResult, 'summary' | 'findings' | 'behaviorAssessments' | 'uncertainties' | 'limitations' | 'ageRating'>;
+  items: Hom004InvestigativeItem[]; diagnostics: CognitiveValidationDiagnostic[]; hasIncongruence: boolean; validatedElementCount: number; summary: Hom004AnalysisResult['investigationSummary'];
+} {
+  const items: Hom004InvestigativeItem[] = []; const diagnostics: CognitiveValidationDiagnostic[] = [];
+  let sequence = 0;
+  const deterministicByPathLine = new Map<string, string[]>();
+  for (const result of round.results) {
+    if (result.inspector === 'gitleaks') continue;
+    for (let index = 0; index < result.findings.length; index++) {
+      const finding = result.findings[index]!; if (finding.location.line === undefined) continue;
+      const ref = `finding-${result.inspector}-${String(index + 1).padStart(4, '0')}`;
+      if (!context.deterministicFindingRefs.has(ref)) continue;
+      const key = `${finding.location.path}\0${finding.location.line}`;
+      deterministicByPathLine.set(key, [...(deterministicByPathLine.get(key) ?? []), ref].sort());
+    }
+  }
+  const investigationBudget: InvestigationBudget = { startedAt: performance.now(), filesExamined: 0, bytesExamined: 0, candidatesEmitted: 0, deterministicByPathLine,
+    fileMetadataByRef: new Map(context.files.map(file => [file.fileRef, file])) };
+  const add = (check: ItemCheck) => { items.push(check.item); diagnostics.push(...check.diagnostic); };
+  const summaryCheck = makeInvestigativeItem({ id: `ai-item-${String(++sequence).padStart(4, '0')}`, elementType: 'summary', index: 0,
+    declared: { summary: payload.summary }, context });
+  summaryCheck.item.validationState = 'unverified';
+  summaryCheck.item.investigation.limitations.push('global_summary_not_independently_validated');
+  items.push(summaryCheck.item);
+  const findings = payload.findings as Array<Record<string, unknown>>;
+  const findingChecks: ItemCheck[] = [];
+  for (let index = 0; index < findings.length; index++) {
+    const finding = findings[index]!; const id = `ai-item-${String(++sequence).padStart(4, '0')}`;
+    const check = makeInvestigativeItem({ id, elementType: 'finding', index, declared: finding, context });
+    validateReferenceSets({ item: check.item, declared: finding, context, kinds: ['fileRefs', 'evidenceRefs', 'deterministicFindingRefs'] });
+    const frefs = refs(finding, 'fileRefs'); const line = finding.line as number | undefined; const column = finding.column as number | undefined;
+    if (line === undefined && column === undefined && !check.item.incongruences.includes('file_reference_not_found')) check.item.locationState = 'not_provided';
+    else if (line !== undefined || column !== undefined) {
+      const validRefs = frefs.filter(ref => context.fileByRef.has(ref));
+      if (!frefs.length) check.item.incongruences.push('location_reference_missing');
+      else if (frefs.length > 1) check.item.incongruences.push('location_ambiguous');
+      else if (validRefs.length === 1) {
+        const file = context.fileByRef.get(validRefs[0]!)!; const lineTotal = lineCount(file.bytes);
+        if (line === undefined || lineTotal === null || line > lineTotal) check.item.incongruences.push('line_not_found');
+        else if (column !== undefined) {
+          const sourceLine = file.redactedText?.split('\n')[line - 1] ?? '';
+          if (column > sourceLine.length + 1) check.item.incongruences.push('column_not_found');
+          else if (check.item.incongruences.length === 0) check.item.locationState = 'original_validated';
+        } else if (check.item.incongruences.length === 0) check.item.locationState = 'original_validated';
+      }
+      if (check.item.incongruences.some(rule => ['file_reference_not_found', 'location_ambiguous', 'location_reference_missing', 'line_not_found', 'column_not_found'].includes(rule))) {
+        investigateLocation({ check, budget: investigationBudget, context, declaredFileRefs: validRefs, ...(line === undefined ? {} : { line }), ...(column === undefined ? {} : { column }) });
+      }
+    }
+    if (line === undefined && column === undefined && (frefs.length === 0 || !frefs.some(ref => context.fileByRef.has(ref)))) {
+      const alreadySearched = check.item.investigation.state !== 'not_needed';
+      if (!alreadySearched) investigateLocation({ check, budget: investigationBudget, context, declaredFileRefs: frefs.filter(ref => context.fileByRef.has(ref)),
+        locationIncongruent: frefs.length > 0 });
+    }
+    if (frefs.length + refs(finding, 'evidenceRefs').length + refs(finding, 'deterministicFindingRefs').length === 0) check.item.incongruences.push('finding_without_verifiable_reference');
+    check.item.validationState = check.item.incongruences.length ? 'incongruent' : 'validated';
+    const counts = { fileRefCount: frefs.length, evidenceRefCount: refs(finding, 'evidenceRefs').length, deterministicFindingRefCount: refs(finding, 'deterministicFindingRefs').length,
+      lineDeclared: line !== undefined, columnDeclared: column !== undefined };
+    check.diagnostic = [...new Set(check.item.incongruences)].map(rule => diagnosticFor(check.item, rule, null, counts));
+    findingChecks.push(check); add(check);
+  }
+  const validFindingChecks = findingChecks.filter(check => check.item.validationState === 'validated');
+  const behaviors = payload.behaviorAssessments as Array<Record<string, unknown>>; const behaviorChecks: ItemCheck[] = [];
+  for (let index = 0; index < behaviors.length; index++) {
+    const behavior = behaviors[index]!; const id = `ai-item-${String(++sequence).padStart(4, '0')}`;
+    const check = makeInvestigativeItem({ id, elementType: 'behavior_assessment', index, declared: behavior, context });
+    const fileRefs = refs(behavior, 'fileRefs'); const evidenceRefs = refs(behavior, 'evidenceRefs');
+    for (const ref of fileRefs) if (!context.fileByRef.has(ref)) check.item.incongruences.push('file_reference_not_found');
+    for (const ref of evidenceRefs) if (!context.evidenceRefs.has(ref)) check.item.incongruences.push('evidence_reference_not_found');
+    if (behavior.state === 'concern' && !fileRefs.some(ref => context.fileByRef.has(ref)) && !evidenceRefs.some(ref => context.evidenceRefs.has(ref))) check.item.incongruences.push('behavior_without_verifiable_reference');
+    check.item.incongruences = [...new Set(check.item.incongruences)]; check.item.validationState = check.item.incongruences.length ? 'incongruent' : 'validated';
+    for (const rule of check.item.incongruences) check.diagnostic.push(diagnosticFor(check.item, rule, String(behavior.state), { fileRefCount: fileRefs.length, evidenceRefCount: evidenceRefs.length,
+      deterministicFindingRefCount: 0, lineDeclared: false, columnDeclared: false }));
+    behaviorChecks.push(check); add(check);
+  }
+  const validBehaviorChecks = behaviorChecks.filter(check => check.item.validationState === 'validated');
+  const procedureAssessments = (payload.procedureAssessments ?? []) as Array<Record<string, unknown>>;
+  const selectedIds = new Set(context.procedurePlan.procedures.filter(item => item.state === 'selected').map(item => item.id)); const seen = new Set<string>();
+  for (let index = 0; index < procedureAssessments.length; index++) {
+    const assessment = procedureAssessments[index]!; const id = `ai-item-${String(++sequence).padStart(4, '0')}`;
+    const check = makeInvestigativeItem({ id, elementType: 'procedure_assessment', index, declared: assessment, context });
+    const procedureId = String(assessment.procedureId); const fileRefs = refs(assessment, 'fileRefs'); const evidenceRefs = refs(assessment, 'evidenceRefs'); const findingRefs = refs(assessment, 'deterministicFindingRefs');
+    if (!selectedIds.has(procedureId) || seen.has(procedureId)) check.item.incongruences.push('procedure_not_selected_or_duplicate');
+    seen.add(procedureId);
+    const validRefsFound = fileRefs.some(ref => context.fileByRef.has(ref)) || evidenceRefs.some(ref => context.evidenceRefs.has(ref)) || findingRefs.some(ref => context.deterministicFindingRefs.has(ref));
+    if (fileRefs.some(ref => !context.fileByRef.has(ref))) check.item.incongruences.push('file_reference_not_found');
+    if (evidenceRefs.some(ref => !context.evidenceRefs.has(ref))) check.item.incongruences.push('evidence_reference_not_found');
+    if (findingRefs.some(ref => !context.deterministicFindingRefs.has(ref))) check.item.incongruences.push('deterministic_finding_reference_not_found');
+    if (assessment.state === 'addressed' && !validRefsFound) check.item.incongruences.push('procedure_addressed_without_verifiable_reference');
+    check.item.incongruences = [...new Set(check.item.incongruences)]; check.item.validationState = check.item.incongruences.length ? 'incongruent' : assessment.state === 'addressed' ? 'unverified' : 'validated';
+    for (const rule of check.item.incongruences) check.diagnostic.push(diagnosticFor(check.item, rule, String(assessment.state), { fileRefCount: fileRefs.length, evidenceRefCount: evidenceRefs.length,
+      deterministicFindingRefCount: findingRefs.length, lineDeclared: false, columnDeclared: false }));
+    add(check);
+  }
+  const rating = payload.ageRating as Record<string, unknown>;
+  const ratingId = `ai-item-${String(++sequence).padStart(4, '0')}`;
+  const ratingCheck = makeInvestigativeItem({ id: ratingId, elementType: 'age_rating', index: 0, declared: rating, context });
+  const ratingSupported = rating.suggested === 'none' || (Array.isArray(rating.descriptors) && rating.descriptors.length > 0 && (validFindingChecks.length > 0 || validBehaviorChecks.length > 0));
+  if (!ratingSupported) ratingCheck.item.incongruences.push('age_rating_without_verified_support');
+  ratingCheck.item.dependencies = ratingSupported ? [] : [...findingChecks.filter(item => item.item.validationState !== 'validated').map(item => item.item.id), ...behaviorChecks.filter(item => item.item.validationState !== 'validated').map(item => item.item.id)];
+  if (ratingCheck.item.dependencies.length) ratingCheck.item.incongruences.push('depends_on_incongruent_element');
+  ratingCheck.item.validationState = ratingCheck.item.incongruences.length ? 'incongruent' : 'validated';
+  if (ratingCheck.item.incongruences.length) ratingCheck.diagnostic.push(diagnosticFor(ratingCheck.item, 'age_rating_without_verified_support', String(rating.suggested), {
+    fileRefCount: 0, evidenceRefCount: 0, deterministicFindingRefCount: 0, lineDeclared: false, columnDeclared: false }));
+  add(ratingCheck);
+  const incongruentItems = items.filter(item => item.validationState === 'incongruent');
+  if (incongruentItems.length) {
+    summaryCheck.item.validationState = 'unverified'; summaryCheck.item.incongruences.push('summary_depends_on_incongruent_elements');
+    summaryCheck.item.dependencies = incongruentItems.map(item => item.id);
+    summaryCheck.item.investigation.limitations.push('global_summary_not_validated_due_to_incongruent_elements');
+    diagnostics.push(diagnosticFor(summaryCheck.item, 'summary_depends_on_incongruent_elements', null, { fileRefCount: 0, evidenceRefCount: 0,
+      deterministicFindingRefCount: 0, lineDeclared: false, columnDeclared: false }));
+  }
+  const hasIncongruence = items.some(item => item.validationState === 'incongruent');
+  const cleanPayload = safeDeclaration(payload, context);
+  const normalizedFindings: Hom004Finding[] = validFindingChecks.map((check, index) => {
+    const finding = check.clean; const fileRefs = refs(finding, 'fileRefs'); const line = finding.line as number | undefined; const column = finding.column as number | undefined;
+    return { id: `ai-finding-${String(index + 1).padStart(4, '0')}`, kind: finding.kind as Hom004Finding['kind'], category: finding.category as string, title: finding.title as string,
+      severity: finding.severity as Hom004Finding['severity'], confidence: finding.confidence as number, summary: finding.summary as string, justification: finding.justification as string,
+      locations: fileRefs.map(fileRef => { const path = context.fileByRef.get(fileRef)!.path; return { fileRef, path: context.sensitivePaths.has(path) ? '[REDACTED_GITLEAKS_PATH]' : sanitizePackageDerivedText(path, context),
+        ...(line === undefined ? {} : { line }), ...(column === undefined ? {} : { column }) }; }),
+      evidenceRefs: refs(finding, 'evidenceRefs'), deterministicFindingRefs: refs(finding, 'deterministicFindingRefs') };
+  });
+  const normalizedBehaviors = validBehaviorChecks.map(check => check.clean as unknown as Hom004AnalysisResult['behaviorAssessments'][number]);
+  const ageRating = ratingCheck.item.validationState === 'validated' ? cleanPayload.ageRating as Hom004AnalysisResult['ageRating']
+    : { suggested: 'none' as const, descriptors: [], justification: 'A suggested rating was preserved as an unverified investigative item because no independently validated contextual support was available.', confidence: 0 };
+  const validatedElementCount = normalizedFindings.length + normalizedBehaviors.length + procedureAssessments.filter((_, index) => items.some(item => item.elementType === 'procedure_assessment' && item.index === index && item.validationState === 'validated')).length + (ratingCheck.item.validationState === 'validated' ? 1 : 0);
+  const retainedItems = items.slice(0, MAX_COGNITIVE_ITEMS);
+  const incongruentCount = retainedItems.filter(item => item.validationState === 'incongruent').length;
+  const unverifiedCount = retainedItems.filter(item => item.validationState === 'unverified').length;
+  return { normalized: { summary: hasIncongruence ? 'The response has incongruent elements preserved in investigativeItems; the model summary is unverified.' : 'The model-declared summary is preserved as an unverified investigative item.',
+    findings: normalizedFindings, behaviorAssessments: normalizedBehaviors, uncertainties: cleanPayload.uncertainties as string[], limitations: [ ...(cleanPayload.limitations as string[]), ...(hasIncongruence ? ['incongruent_model_elements_preserved_for_operator_review'] : []) ], ageRating },
+    items: retainedItems, diagnostics: [...new Map(diagnostics.slice(0, MAX_COGNITIVE_ITEMS).map(item => [`${item.itemId}:${item.rule}`, item])).values()], hasIncongruence, validatedElementCount,
+    summary: { totalElements: retainedItems.length, validatedElements: retainedItems.filter(item => item.validationState === 'validated').length,
+      incongruentElements: incongruentCount, unverifiedElements: unverifiedCount, investigativeOnlyElements: incongruentCount + unverifiedCount,
+      candidates: retainedItems.reduce((sum, item) => sum + item.candidates.length, 0), filesExamined: investigationBudget.filesExamined, bytesExamined: investigationBudget.bytesExamined,
+      limitsReached: retainedItems.some(item => item.investigation.state === 'limited') } };
 }
 
 function statusCode(error: unknown): number | undefined {
@@ -120,68 +384,6 @@ function lineCount(bytes: Buffer): number | null {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes).split('\n').length; } catch { return null; }
 }
 
-function validateReferences(payload: Record<string, unknown>, context: BuiltAiContext): void {
-  const findings = payload.findings as Array<Record<string, unknown>>;
-  const behaviors = payload.behaviorAssessments as Array<Record<string, unknown>>;
-  for (const finding of findings) {
-    const fileRefs = finding.fileRefs as string[];
-    const evidenceRefs = finding.evidenceRefs as string[];
-    const deterministicRefs = finding.deterministicFindingRefs as string[];
-    if (fileRefs.some(ref => !context.fileByRef.has(ref)) || evidenceRefs.some(ref => !context.evidenceRefs.has(ref)) || deterministicRefs.some(ref => !context.deterministicFindingRefs.has(ref))) throw new Error('model_reference_not_found');
-    if (fileRefs.length + evidenceRefs.length + deterministicRefs.length === 0) throw new Error('model_finding_without_verifiable_reference');
-    const line = finding.line as number | undefined;
-    const column = finding.column as number | undefined;
-    if ((line !== undefined || column !== undefined) && fileRefs.length !== 1) throw new Error('model_location_reference_ambiguous');
-    if (line !== undefined) {
-      const file = context.fileByRef.get(fileRefs[0]!)!;
-      const lines = lineCount(file.bytes);
-      if (lines === null || line > lines) throw new Error('model_location_line_not_found');
-      if (column !== undefined) {
-        const source = file.redactedText ?? file.bytes.toString('utf8');
-        const lineText = source.split('\n')[line - 1] ?? '';
-        if (column > lineText.length + 1) throw new Error('model_location_column_not_found');
-      }
-    }
-  }
-  for (const assessment of behaviors) {
-    if ((assessment.fileRefs as string[]).some(ref => !context.fileByRef.has(ref)) || (assessment.evidenceRefs as string[]).some(ref => !context.evidenceRefs.has(ref))) throw new Error('model_reference_not_found');
-    if (assessment.state === 'concern' && (assessment.fileRefs as string[]).length + (assessment.evidenceRefs as string[]).length === 0) throw new Error('model_concern_without_verifiable_reference');
-  }
-  const procedureAssessments = (payload.procedureAssessments ?? []) as Array<Record<string, unknown>>;
-  const selectedProcedureIds = new Set(context.procedurePlan.procedures.filter(item => item.state === 'selected').map(item => item.id));
-  const seenProcedures = new Set<string>();
-  for (const assessment of procedureAssessments) {
-    const id = assessment.procedureId as string;
-    const fileRefs = assessment.fileRefs as string[];
-    const evidenceRefs = assessment.evidenceRefs as string[];
-    const deterministicFindingRefs = assessment.deterministicFindingRefs as string[];
-    if (!selectedProcedureIds.has(id) || seenProcedures.has(id)) throw new ModelPayloadValidationError('model_procedure_assessment_not_selected_or_duplicate', procedureValidationDiagnostic('procedure_assessment_not_selected_or_duplicate', assessment));
-    seenProcedures.add(id);
-    if (fileRefs.some(ref => !context.fileByRef.has(ref)) || evidenceRefs.some(ref => !context.evidenceRefs.has(ref)) || deterministicFindingRefs.some(ref => !context.deterministicFindingRefs.has(ref))) throw new ModelPayloadValidationError('model_reference_not_found', procedureValidationDiagnostic('procedure_reference_not_found', assessment));
-    if (assessment.state === 'addressed' && fileRefs.length + evidenceRefs.length + deterministicFindingRefs.length === 0) throw new ModelPayloadValidationError('model_procedure_coverage_without_evidence', procedureValidationDiagnostic('model_procedure_coverage_without_evidence', assessment));
-  }
-  const rating = payload.ageRating as Record<string, unknown>;
-  if (rating.suggested !== 'none' && ((rating.descriptors as string[]).length === 0 || (!findings.some(item => (item.fileRefs as string[]).length + (item.evidenceRefs as string[]).length > 0) && behaviors.length === 0))) throw new Error('unsupported_age_rating_suggestion');
-}
-
-function payloadToResult(payload: Record<string, unknown>, context: BuiltAiContext): Pick<Hom004AnalysisResult, 'findings' | 'behaviorAssessments' | 'uncertainties' | 'limitations' | 'ageRating' | 'summary'> {
-  validateReferences(payload, context);
-  const clean = sanitizeDeep(payload, context) as Record<string, unknown>;
-  const findings = (clean.findings as Array<Record<string, unknown>>).map((finding, index): Hom004Finding => {
-    const refs = finding.fileRefs as string[];
-    const line = finding.line as number | undefined;
-    const column = finding.column as number | undefined;
-    return { id: `ai-finding-${String(index + 1).padStart(4, '0')}`, kind: finding.kind as Hom004Finding['kind'], category: finding.category as string,
-      title: finding.title as string, severity: finding.severity as Hom004Finding['severity'], confidence: finding.confidence as number,
-      summary: finding.summary as string, justification: finding.justification as string,
-      locations: refs.map(fileRef => { const path = context.fileByRef.get(fileRef)!.path;
-        return { fileRef, path: context.sensitivePaths.has(path) ? '[REDACTED_GITLEAKS_PATH]' : sanitizePackageDerivedText(path, context), ...(line === undefined ? {} : { line }), ...(column === undefined ? {} : { column }) }; }),
-      evidenceRefs: finding.evidenceRefs as string[], deterministicFindingRefs: finding.deterministicFindingRefs as string[] };
-  });
-  return { summary: clean.summary as string, findings, behaviorAssessments: clean.behaviorAssessments as Hom004AnalysisResult['behaviorAssessments'],
-    uncertainties: clean.uncertainties as string[], limitations: clean.limitations as string[], ageRating: clean.ageRating as Hom004AnalysisResult['ageRating'] };
-}
-
 function usageOutputTokens(response: AiProviderResponse): number | undefined {
   if (response.outputTokensUsed !== undefined) return response.outputTokensUsed;
   const usage = response.usage;
@@ -209,22 +411,28 @@ function configurationHash(config: Required<GeminiConfiguration>, provider: AiPr
     remoteProcessingAuthorized: config.remoteProcessingAuthorized }));
 }
 
-function procedureRows(plan: ProcedurePlan | null, delivered: boolean, payload?: Record<string, unknown>, context?: BuiltAiContext): Hom004AnalysisResult['context']['procedures'] {
+function procedureRows(plan: ProcedurePlan | null, delivered: boolean, payload?: Record<string, unknown>, context?: BuiltAiContext, investigativeItems: Hom004InvestigativeItem[] = []): Hom004AnalysisResult['context']['procedures'] {
   const reports = (payload?.procedureAssessments ?? []) as Array<Record<string, unknown>>;
   const byId = new Map(reports.map(item => [item.procedureId as string, item]));
   return (plan?.procedures ?? []).map(item => {
     const selected = item.state === 'selected';
     const report = byId.get(item.id);
+    const assessmentItems = investigativeItems.filter(entry => entry.elementType === 'procedure_assessment' && entry.declared.procedureId === item.id);
+    const validatedRefs = (field: 'fileRefs' | 'evidenceRefs' | 'deterministicFindingRefs', exists: (ref: string) => boolean) =>
+      ((report?.[field] as string[] | undefined) ?? []).filter(exists);
     return { id: item.id, version: item.version, sha256: item.sha256, groupId: item.groupId,
       instructionState: selected ? delivered ? 'delivered' as const : 'selected_not_confirmed' as const : 'omitted' as const,
       modelReportedCoverage: !selected ? 'not_applicable' as const : (report?.state as 'addressed' | 'partial' | 'not_assessed' | undefined) ?? 'not_reported' as const,
+      validationState: !report ? 'not_reported' as const : assessmentItems.some(entry => entry.validationState === 'incongruent') ? 'incongruent' as const : assessmentItems.find(entry => entry.validationState === 'unverified')?.validationState ?? 'validated' as const,
+      incongruences: [...new Set(assessmentItems.flatMap(entry => entry.incongruences))],
       rationale: typeof report?.rationale === 'string' ? context ? sanitizePackageDerivedText(report.rationale, context) : sanitizeModelText(report.rationale) : null,
-      fileRefs: (report?.fileRefs as string[] | undefined) ?? [], evidenceRefs: (report?.evidenceRefs as string[] | undefined) ?? [],
-      deterministicFindingRefs: (report?.deterministicFindingRefs as string[] | undefined) ?? [], reason: item.reason };
+      fileRefs: validatedRefs('fileRefs', ref => context?.fileByRef.has(ref) ?? false),
+      evidenceRefs: validatedRefs('evidenceRefs', ref => context?.evidenceRefs.has(ref) ?? false),
+      deterministicFindingRefs: validatedRefs('deterministicFindingRefs', ref => context?.deterministicFindingRefs.has(ref) ?? false), reason: item.reason };
   });
 }
 
-function makeBaseResult(input: { inspectionId: string; objectSha256: string; config: Required<GeminiConfiguration>; context: BuiltAiContext | null; procedurePlan: ProcedurePlan | null; budget: AiInspectionBudget; startedAt: string; failure: string; deterministicResults: InspectorResult[]; provider: AiProvider; instructionsDelivered: boolean; modelVersion?: string; validationDiagnostics?: ProcedureValidationDiagnostic[] }): Hom004AnalysisResult {
+function makeBaseResult(input: { inspectionId: string; objectSha256: string; config: Required<GeminiConfiguration>; context: BuiltAiContext | null; procedurePlan: ProcedurePlan | null; budget: AiInspectionBudget; startedAt: string; failure: string; deterministicResults: InspectorResult[]; provider: AiProvider; instructionsDelivered: boolean; modelVersion?: string; validationDiagnostics?: CognitiveValidationDiagnostic[]; investigativeItems?: Hom004InvestigativeItem[] }): Hom004AnalysisResult {
   const now = new Date().toISOString();
   const emptyAge = { suggested: 'none' as const, descriptors: [], justification: 'No validated model result is available.', confidence: 0 };
   return { schemaVersion: HOM004_RESULT_SCHEMA_VERSION, inspectionId: input.inspectionId, objectSha256: input.objectSha256, provider: input.provider.providerId, model: input.provider.modelId ?? input.config.model,
@@ -238,14 +446,20 @@ function makeBaseResult(input: { inspectionId: string; objectSha256: string; con
       processingMode: input.context?.processingMode ?? 'none',
       packageContentProcessingAllowed: input.context?.packageContentProcessingAllowed ?? false,
       packageContentTransmissionAllowed: input.context?.packageContentTransmissionAllowed ?? false,
-      procedures: procedureRows(input.context?.procedurePlan ?? input.procedurePlan, input.instructionsDelivered, undefined, input.context ?? undefined),
+      procedures: procedureRows(input.context?.procedurePlan ?? input.procedurePlan, input.instructionsDelivered, undefined, input.context ?? undefined, input.investigativeItems ?? []),
       files: (input.context?.files ?? []).map(file => ({ fileRef: file.fileRef, path: file.path, sha256: file.sha256, bytes: file.bytes, contentType: file.contentType,
         contentIncluded: file.contentIncluded, disposition: file.disposition, contentOmissionReason: file.contentOmissionReason ?? null, redactionCount: file.redactionCount, truncated: file.truncated })),
       includedFiles: input.context?.files.filter(file => file.contentIncluded).length ?? 0,
       omittedFiles: input.context?.files.filter(file => !file.contentIncluded).length ?? 0, includedBytes: input.context?.includedBytes ?? 0,
       omittedBytes: input.context?.omittedBytes ?? 0, deterministicFindingsIncluded: input.context?.findingsIncluded ?? 0,
       deterministicFindingsOmitted: input.context?.findingsOmitted ?? 0, redactedFiles: input.context?.redactedFiles ?? 0,
-      limitations: input.context?.limitations ?? [] }, findings: [], behaviorAssessments: [], uncertainties: ['contextual_analysis_not_completed'],
+      limitations: input.context?.limitations ?? [] }, findings: [], behaviorAssessments: [], investigativeItems: input.investigativeItems ?? [],
+    investigationSummary: { totalElements: input.investigativeItems?.length ?? 0, validatedElements: input.investigativeItems?.filter(item => item.validationState === 'validated').length ?? 0,
+      incongruentElements: input.investigativeItems?.filter(item => item.validationState === 'incongruent').length ?? 0, unverifiedElements: input.investigativeItems?.filter(item => item.validationState === 'unverified').length ?? 0,
+      investigativeOnlyElements: input.investigativeItems?.filter(item => item.validationState !== 'validated').length ?? 0, candidates: input.investigativeItems?.reduce((sum, item) => sum + item.candidates.length, 0) ?? 0,
+      filesExamined: input.investigativeItems?.reduce((sum, item) => sum + item.investigation.filesExamined, 0) ?? 0,
+      bytesExamined: input.investigativeItems?.reduce((sum, item) => sum + item.investigation.bytesExamined, 0) ?? 0,
+      limitsReached: input.investigativeItems?.some(item => item.investigation.state === 'limited') ?? false }, uncertainties: ['contextual_analysis_not_completed'],
     limitations: ['deterministic_hom003_results_are_preserved_separately', ...(input.provider.institutionalEligible === false ? ['provider_model_not_cognitively_homologated_experimental_only'] : [])], ageRating: emptyAge, complementaryAnalyses: [],
     metrics: { startedAt: input.startedAt, completedAt: now, durationMs: input.budget.snapshot().elapsedMs, budget: input.budget.snapshot() } };
 }
@@ -327,7 +541,8 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
   let procedurePlan: ProcedurePlan | null = null;
   let modelVersion: string | undefined;
   let instructionsDelivered = false;
-  let validationDiagnostics: ProcedureValidationDiagnostic[] = [];
+  let validationDiagnostics: CognitiveValidationDiagnostic[] = [];
+  let investigativeItems: Hom004InvestigativeItem[] = [];
   const records: ComplementaryRecord[] = [];
   let retrievedBytesTotal = 0;
   try {
@@ -466,26 +681,29 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
       let parsed: unknown;
       try { parsed = JSON.parse(response.text); } catch { failure = 'structured_response_malformed'; break; }
       if (!validateModelPayload(parsed)) { failure = 'structured_response_schema_invalid'; break; }
-      try { validateReferences(parsed as Record<string, unknown>, context); } catch (error) { failure = error instanceof Error ? error.message : 'model_reference_validation_failed'; validationDiagnostics = diagnosticsForValidationError(error); break; }
       finalPayload = parsed as Record<string, unknown>;
       completed = true;
     }
 
     const deterministicResults = safeDeterministicResults(input.deterministicRound.results, context ?? undefined, input.deterministicRound.validatedFiles);
     if (!finalPayload) return { ...makeBaseResult({ inspectionId: input.inspectionId, objectSha256: input.deterministicRound.objectSha256, config, context, procedurePlan, budget, startedAt, failure: failure ?? 'analysis_incomplete', deterministicResults, provider: input.provider, instructionsDelivered, validationDiagnostics, ...(modelVersion ? { modelVersion } : {}) }), complementaryAnalyses: records };
-    const normalized = payloadToResult(finalPayload, context);
-    const reportedProcedureRows = procedureRows(context.procedurePlan, instructionsDelivered, finalPayload, context);
-    const procedureCoverageIncomplete = reportedProcedureRows.some(item => item.instructionState === 'delivered' && item.modelReportedCoverage !== 'addressed');
+    const granular = granularPayload(finalPayload, context, input.deterministicRound);
+    investigativeItems = granular.items;
+    validationDiagnostics = [...new Map(granular.diagnostics.map(item => [`${item.itemId}:${item.rule}`, item])).values()];
+    const normalized = granular.normalized;
+    const reportedProcedureRows = procedureRows(context.procedurePlan, instructionsDelivered, finalPayload, context, granular.items);
+    const procedureCoverageIncomplete = reportedProcedureRows.some(item => item.instructionState === 'delivered' && (item.modelReportedCoverage !== 'addressed' || item.validationState !== 'validated'));
     const budgetSnapshot = budget.snapshot();
     const usageMetricsIncomplete = budgetSnapshot.inputUsageState !== 'complete' || budgetSnapshot.outputUsageState !== 'complete';
-    const partial = context.limitations.length > 0 || input.provider.institutionalEligible === false || procedureCoverageIncomplete || usageMetricsIncomplete || records.some(record => record.state === 'refused' || record.state === 'partial' || record.state === 'failed') || input.deterministicRound.results.some(result => result.status !== 'completed');
+    const noValidatedElements = granular.validatedElementCount === 0;
+    const partial = granular.hasIncongruence || noValidatedElements || context.limitations.length > 0 || input.provider.institutionalEligible === false || procedureCoverageIncomplete || usageMetricsIncomplete || records.some(record => record.state === 'refused' || record.state === 'partial' || record.state === 'failed') || input.deterministicRound.results.some(result => result.status !== 'completed');
     const now = new Date().toISOString();
     const finalResult: Hom004AnalysisResult = { schemaVersion: HOM004_RESULT_SCHEMA_VERSION, inspectionId: input.inspectionId, objectSha256: input.deterministicRound.objectSha256, provider: input.provider.providerId, model: input.provider.modelId ?? config.model,
       modelVersion: modelVersion ?? null, providerVersion: input.provider.providerVersion ?? null, modelDigest: input.provider.modelDigest ?? null,
       promptVersion: HOM004_PROMPT_VERSION, promptSha256: PROMPT_SHA256, policyVersion: HOM004_POLICY_VERSION,
-      policySha256: policyHash(), configurationSha256: configurationHash(config, input.provider), state: partial ? 'partial' : 'completed', contextualAnalysisCompleted: true,
+      policySha256: policyHash(), configurationSha256: configurationHash(config, input.provider), state: partial ? 'partial' : 'completed', contextualAnalysisCompleted: !noValidatedElements,
       deterministicCoverage: deterministicCoverage(input.deterministicRound.results),
-      institutionalSufficiency: 'not_assessed_by_hom004', failure: null, validationDiagnostics: [], deterministicResults,
+      institutionalSufficiency: 'not_assessed_by_hom004', failure: noValidatedElements ? 'no_cognitive_elements_validated' : null, validationDiagnostics, deterministicResults,
       context: { sha256: context.sha256, instructionsVersion: context.procedurePlan.instructionsVersion, instructionsSha256: context.procedurePlan.instructionsSha256,
         validatedProfile: context.validatedProfile, remoteProcessingAuthorized: context.remoteProcessingAuthorized, processingMode: context.processingMode,
         packageContentProcessingAllowed: context.packageContentProcessingAllowed,
@@ -496,17 +714,18 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
         includedFiles: context.files.filter(file => file.contentIncluded).length, omittedFiles: context.files.filter(file => !file.contentIncluded).length,
         includedBytes: context.includedBytes, omittedBytes: context.omittedBytes, deterministicFindingsIncluded: context.findingsIncluded,
         deterministicFindingsOmitted: context.findingsOmitted, redactedFiles: context.redactedFiles, limitations: context.limitations },
-      ...normalized, limitations: [...normalized.limitations, ...(input.provider.institutionalEligible === false ? ['provider_model_not_cognitively_homologated_experimental_only'] : []),
+      ...normalized, investigativeItems: granular.items, investigationSummary: granular.summary,
+      limitations: [...normalized.limitations, ...(input.provider.institutionalEligible === false ? ['provider_model_not_cognitively_homologated_experimental_only'] : []),
         ...(usageMetricsIncomplete ? ['provider_usage_metrics_incomplete_or_unavailable'] : [])], complementaryAnalyses: records,
       metrics: { startedAt, completedAt: now, durationMs: budgetSnapshot.elapsedMs, budget: budgetSnapshot } };
     if (!validateResultSchema(finalResult)) return makeBaseResult({ inspectionId: input.inspectionId, objectSha256: input.deterministicRound.objectSha256,
-      config, context, procedurePlan, budget, startedAt, failure: 'hom004_result_contract_invalid', deterministicResults, provider: input.provider, instructionsDelivered });
+      config, context, procedurePlan, budget, startedAt, failure: 'hom004_result_contract_invalid', deterministicResults, provider: input.provider, instructionsDelivered,
+      validationDiagnostics, investigativeItems, ...(modelVersion ? { modelVersion } : {}) });
     return finalResult;
   } catch (error) {
     const failure = error instanceof Error && ['hom004_requires_matching_ready_round', 'invalid_inspection_id', 'hom004_context_metadata_exceeds_budget', 'remote_processing_authorization_required'].includes(error.message) ? error.message : failureCode(error, overallSignal);
-    validationDiagnostics = diagnosticsForValidationError(error);
     const deterministicResults = safeDeterministicResults(input.deterministicRound.results, context ?? undefined, input.deterministicRound.validatedFiles);
-    return { ...makeBaseResult({ inspectionId: input.inspectionId, objectSha256: input.deterministicRound.objectSha256, config, context, procedurePlan, budget, startedAt, failure, deterministicResults, provider: input.provider, instructionsDelivered, validationDiagnostics, ...(modelVersion ? { modelVersion } : {}) }), complementaryAnalyses: records };
+    return { ...makeBaseResult({ inspectionId: input.inspectionId, objectSha256: input.deterministicRound.objectSha256, config, context, procedurePlan, budget, startedAt, failure, deterministicResults, provider: input.provider, instructionsDelivered, validationDiagnostics, investigativeItems, ...(modelVersion ? { modelVersion } : {}) }), complementaryAnalyses: records };
   }
 }
 
@@ -514,11 +733,6 @@ export async function inspectWithGemini(input: Hom004Input): Promise<Hom004Analy
 export function isValidHom004Payload(value: unknown): value is Record<string, unknown> { return validateModelPayload(value); }
 
 export function isHom004AnalysisResult(value: unknown): value is Hom004AnalysisResult { return validateResultSchema(value) as boolean; }
-
-export function validateHom004PayloadReferences(value: unknown, context: BuiltAiContext): void {
-  if (!validateModelPayload(value)) throw new Error('structured_response_schema_invalid');
-  validateReferences(value as Record<string, unknown>, context);
-}
 
 export function defaultConfiguration(project: string, location = 'global', model = 'gemini-3.8-flash'): Required<GeminiConfiguration> {
   return validateGeminiConfiguration({ project, location, model, ...DEFAULT_GEMINI_CONFIGURATION });
