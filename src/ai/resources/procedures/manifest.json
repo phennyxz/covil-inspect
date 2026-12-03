@@ -1,0 +1,15 @@
+{
+  "catalogVersion": "covil.hom004.procedures/1.0",
+  "procedures": [
+    { "id": "general-analysis", "version": "1.0", "file": "general-analysis.md", "applicability": "mandatory" },
+    { "id": "data-flow", "version": "1.0", "file": "data-flow.md", "applicability": "conditional" },
+    { "id": "network-access", "version": "1.0", "file": "network-access.md", "applicability": "conditional" },
+    { "id": "capability-analysis", "version": "1.0", "file": "capability-analysis.md", "applicability": "mandatory" },
+    { "id": "code-obfuscation", "version": "1.0", "file": "code-obfuscation.md", "applicability": "conditional" },
+    { "id": "behavioral-analysis", "version": "1.0", "file": "behavioral-analysis.md", "applicability": "mandatory" },
+    { "id": "dependency-analysis", "version": "1.0", "file": "dependency-analysis.md", "applicability": "conditional" },
+    { "id": "secret-analysis", "version": "1.1", "file": "secret-analysis.md", "applicability": "mandatory" },
+    { "id": "age-rating", "version": "1.0", "file": "age-rating.md", "applicability": "mandatory" },
+    { "id": "consolidation", "version": "1.0", "file": "consolidation.md", "applicability": "mandatory" }
+  ]
+}

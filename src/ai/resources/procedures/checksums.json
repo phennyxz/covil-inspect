@@ -1,0 +1,14 @@
+{
+  "src/ai/resources/AGENTS.md": "5fd36e249950f6e34f637cd268ac0c5c11f2104c28445eb4d5f4bd77f693f63d",
+  "src/ai/resources/procedures/manifest.json": "cca12a330379cfa8fd1a0a5188b53251d9fef69b1d4a7fe2a0076c58dec66ef8",
+  "src/ai/resources/procedures/age-rating.md": "3506647866dd32fe6e952c552e24576294392c816e8d7c987ad593bc03903e25",
+  "src/ai/resources/procedures/behavioral-analysis.md": "660930830a3326b0abff22ee7a10a99224ae5fef5b4d550ae9e99add33460cb5",
+  "src/ai/resources/procedures/capability-analysis.md": "f288e1853bfa5b2ed3ed5f82f179c24db88a8a283884e250e3428527f8bcf071",
+  "src/ai/resources/procedures/code-obfuscation.md": "fff778cfc1c3859b972046e53478d4f1644adb27eed3f3307e1f801f3e3e4193",
+  "src/ai/resources/procedures/consolidation.md": "150348eb5488109723b8354e5f89ce87010129f52000a301c11409cab82cb48c",
+  "src/ai/resources/procedures/data-flow.md": "916815ca5e95c9bbd58566bc02afc781bd912d15c016df542d66428b040f4146",
+  "src/ai/resources/procedures/dependency-analysis.md": "4940b302f80bd4e41f95581c7eea63dcf6b63333a9e259c2019dd1738056274f",
+  "src/ai/resources/procedures/general-analysis.md": "b457603f6df553a5acc3f1a4c763dc117b44624f7612604881fbd762158220c6",
+  "src/ai/resources/procedures/network-access.md": "0ea60e0dfb490edbdccdf118974a269ae7f9650a7c9b4e5a737a260419a81860",
+  "src/ai/resources/procedures/secret-analysis.md": "3ca5542fcf2717435f034777c5a5dca35a057d8fa1698d295c26a2bcef1333ef"
+}

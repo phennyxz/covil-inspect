@@ -2,13 +2,13 @@
 
 ## Prioridade Local First
 
-A primeira versão funcional será um software desktop executado localmente em Linux, inicialmente operado por CLI, com armazenamento, quarentena e processamento locais. A execução local não implica funcionamento offline: integrações necessárias, inclusive COVIL CA e Gemini, permanecem previstas. A HOM-007 integra CLI, configuração, dependências, armazenamento e instalação. Esta decisão não antecipa a interface desktop nem altera HOM-002 a HOM-006. A arquitetura online abaixo permanece como evolução futura; autenticação remota, portal, cotas e filas distribuídas não integram a primeira versão local.
+A primeira versão funcional será um software desktop executado localmente em Linux, inicialmente operado por CLI, com armazenamento, quarentena e processamento locais. A execução local não implica funcionamento offline: COVIL CA e o Gemini/Vertex principal permanecem integrações necessárias; Ollama local é contingência HOM-004 sujeita à homologação cognitiva. A HOM-007 integra CLI, configuração, dependências, armazenamento e instalação. Esta decisão não antecipa a interface desktop nem altera HOM-002 a HOM-006. A arquitetura online abaixo permanece como evolução futura; autenticação remota, portal, cotas e filas distribuídas não integram a primeira versão local.
 
 Entrada exclusiva VLG conforme COVIL Game Spec e SDP Core aplicável; preservar bytes originais. COVIL CA fornece identidade e estado das chaves, não certifica conteúdo. Inspect verifica assinatura e emite parecer; distribuidor verifica laudo, homologa e emite autorização externa conforme Game Spec ADR 0009. Não há integração GitHub, build ou publicação.
 
 ## Núcleo local
 
-CLI, núcleo Node.js/TypeScript, armazenamento privado local, ferramentas isoladas e adaptadores CA, Gemini e assinatura. Processamento sequencial, sem cotas ou autenticação remota.
+CLI, núcleo Node.js/TypeScript, armazenamento privado local, ferramentas isoladas e adaptadores CA, Gemini/Vertex, Ollama local opcional e assinatura. HOM-004 usa procedimentos institucionais independentes de provedor; Ollama não homologado é apenas experimental. Processamento sequencial, sem cotas ou autenticação remota.
 
 ## Evolução online (fora da V1)
 
