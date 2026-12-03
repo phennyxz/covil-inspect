@@ -2,7 +2,7 @@
 
 Software desktop independente de inspeção automatizada de jogos COVIL. Recebe VLG e devolve laudo SDP assinado ao remetente. Não compila, publica, homologa ou autoriza distribuição. Jogai e outros distribuidores tomam suas próprias decisões.
 
-Estado: HOM-002 aprovada para execução local. HOM-003 foi aprovada operacionalmente pela gestão após rodada real no Xubuntu com 14/14 controles aprovados (evidência em [docs/hom-003.md](docs/hom-003.md)). HOM-004 possui implementação local em revisão; uma integração real com Vertex foi executada, mas falhou com `MAX_TOKENS` no limite de saída de 1.536, e o Gitleaks não comprovou cobertura por arquivo. A próxima rodada integrada, com saída máxima de 8.192 tokens, está preparada e aguarda autorização. HOM-005 em diante permanecem pendentes.
+Estado: HOM-002 foi aprovada para execução local; HOM-003 teve os 14 controles aprovados; HOM-004 V1 foi aceita como coleta e organização de subsídios, sem homologação cognitiva irrestrita ou aprovação automática real; HOM-005 V1 e HOM-006 V1 foram aceitas. HOM-007 desktop local está em implementação/revisão, ainda sem homologação operacional. Consulte [docs/hom-007.md](docs/hom-007.md) e o [roteiro Xubuntu](docs/homologation-xubuntu.md) para limitações e validações pendentes.
 
 [Arquitetura](docs/architecture.md) · [Inspeção](docs/inspection.md) · [Política](docs/policy.md) · [Laudo](docs/report.md) · [API futura](docs/api.md) · [Segurança](docs/security.md) · [Implementação](docs/implementation.md)
 
@@ -15,6 +15,6 @@ Estado: HOM-002 aprovada para execução local. HOM-003 foi aprovada operacional
 - [HOM-006](docs/hom-006.md)
 - [HOM-007](docs/hom-007.md)
 
-V1 Linux, inicialmente CLI. [Operação online futura](docs/online-operation.md).
+V1 desktop local para Linux. [Instalação Linux](docs/install-linux.md) · [manual offline](docs/operator-manual.md) · [homologação Xubuntu](docs/homologation-xubuntu.md).
 
 [Dependências locais no Xubuntu (preliminar)](docs/xubuntu.md).
