@@ -1,9 +1,9 @@
 import { strict as assert } from 'node:assert';
-import { access, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { createPrivateKey, createPublicKey } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createOperatorApplication } from '../src/operator/http.js';
@@ -96,6 +96,32 @@ test('desktop HTTP app binds IPv4 loopback, serves the four main actions, and re
   } finally { await f.app.close(); await rm(f.home, { recursive:true, force:true }); }
 });
 
+test('public Ed25519 PEM settings accept conventional newlines, persist/reload, and reject private or extra cryptographic material', async () => {
+  const f = await setup();
+  try {
+    const html = await (await fetch(f.app.url)).text(); const csrf = /const CSRF="([A-Za-z0-9_-]+)"/.exec(html)?.[1]; assert.ok(csrf);
+    const keyObject = signingPublicKey.export({ type:'spki', format:'pem' }).toString();
+    const encoded = keyObject.replace(/-----[^-]+-----|\s/g, '');
+    const multilinePem = `-----BEGIN PUBLIC KEY-----\r\n${encoded.match(/.{1,24}/g)!.join('\r\n')}\r\n-----END PUBLIC KEY-----\r\n`;
+    const settings = { ...(await f.store.getSettings()), issuerId:'subject:test-public-key', issuerPublicKeyPem:multilinePem, offlineTrustedPublicKeyPem:multilinePem };
+    const save = await fetch(`${f.app.url}/api/settings`, { method:'POST', headers:{ 'content-type':'application/json', origin:f.app.url, 'x-covil-csrf':csrf }, body:JSON.stringify(settings) });
+    assert.equal(save.status,200);
+    assert.equal((await f.store.getSettings()).issuerPublicKeyPem,multilinePem);
+    const restored = new OperatorStore(f.store.paths); assert.equal((await restored.getSettings()).offlineTrustedPublicKeyPem,multilinePem);
+    const serialized = await readFile(f.store.paths.settings,'utf8'); assert.doesNotMatch(serialized,/PRIVATE KEY/);
+    const privatePem = signingPrivateKey.export({ type:'pkcs8', format:'pem' }).toString();
+    const rejectedPrivate = await fetch(`${f.app.url}/api/settings`, { method:'POST', headers:{ 'content-type':'application/json', origin:f.app.url, 'x-covil-csrf':csrf }, body:JSON.stringify({ ...settings, issuerPublicKeyPem:privatePem }) });
+    assert.equal(rejectedPrivate.status,400); assert.equal((await rejectedPrivate.json() as {error:string}).error,'private_key_not_allowed');
+    await assert.rejects(f.store.saveSettings({ ...settings, issuerPublicKeyPem:privatePem }), /private_key_not_allowed/);
+    const rsa = generateKeyPairSync('rsa', { modulusLength:2048 }).publicKey.export({ type:'spki', format:'pem' }).toString();
+    for (const invalid of [rsa, '-----BEGIN PUBLIC KEY-----\n!!\n-----END PUBLIC KEY-----\n', `${multilinePem}untrusted trailing text`]) {
+      const response: Response = await fetch(`${f.app.url}/api/settings`, { method:'POST', headers:{ 'content-type':'application/json', origin:f.app.url, 'x-covil-csrf':csrf }, body:JSON.stringify({ ...settings, issuerPublicKeyPem:invalid }) });
+      assert.equal(response.status,400);
+    }
+    assert.equal((await f.store.getSettings()).issuerPublicKeyPem,multilinePem);
+  } finally { await f.app.close(); await rm(f.home,{recursive:true,force:true}); }
+});
+
 test('operator history is private and interrupted runs are never recovered as completed', async () => {
   const home = await mkdtemp(join(tmpdir(), 'covil-operator-recovery-'));
   const dataRoot = join(home, 'data', 'operator'); const configRoot = join(home, 'config', 'covil-inspect');
@@ -109,11 +135,20 @@ test('operator history is private and interrupted runs are never recovered as co
     assert.equal(historyMode, 0o600); assert.equal(settingsMode, 0o600);
     const source = JSON.parse(await readFile(join(paths.history, `${run.id}.json`), 'utf8')) as { sourceName:string };
     assert.equal(source.sourceName, 'synthetic.vlg');
-    const second = new OperatorStore(paths); await second.initialize();
+    const second = new OperatorStore(paths);
+    await assert.rejects(second.initialize(), /operator_already_running/);
+    await assert.rejects(createOperatorApplication({ store:new OperatorStore(paths) }), /operator_already_running/);
+    assert.equal((await first.getRun(run.id)).state, 'processing');
+    await first.close();
+    const staleLock = join(paths.dataRoot, '.operator-instance-lock');
+    await mkdir(staleLock, { mode:0o700 });
+    await writeFile(join(staleLock, 'owner.json'), `${JSON.stringify({ schemaVersion:'covil.inspect.operator-lock/1', pid:99_999_999, hostname:hostname(), processStartToken:'stale', token:randomUUID(), createdAt:new Date(0).toISOString() })}\n`, { mode:0o600 });
+    await second.initialize();
     const recovered = await second.getRun(run.id);
     assert.equal(recovered.state, 'interrupted');
     assert.equal(recovered.failureCode, 'operator_process_interrupted');
     await assert.rejects(second.getRun('../escape'), /invalid_inspection_id/);
+    await second.close();
   } finally { await rm(home, { recursive:true, force:true }); }
 });
 
@@ -126,6 +161,31 @@ test('desktop installer defaults to a read-only plan and the install/uninstall s
     execFileSync('bash', ['-n', 'scripts/install-desktop.sh'], { cwd:process.cwd() });
     execFileSync('bash', ['-n', 'scripts/uninstall-desktop.sh'], { cwd:process.cwd() });
   } finally { await rm(home, { recursive:true, force:true }); }
+});
+
+test('desktop install, update and uninstall preserve XDG history and settings in an isolated HOME', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'covil-install-lifecycle-'));
+  const env = { ...process.env, HOME:home, XDG_CONFIG_HOME:join(home,'.config'), XDG_DATA_HOME:join(home,'.local','share') };
+  const settings = join(env.XDG_CONFIG_HOME,'covil-inspect','settings.json');
+  const history = join(env.XDG_DATA_HOME,'covil-inspect','operator','history','install-test.json');
+  try {
+    await mkdir(join(env.XDG_CONFIG_HOME,'covil-inspect'),{recursive:true});
+    await mkdir(join(env.XDG_DATA_HOME,'covil-inspect','operator','history'),{recursive:true});
+    await writeFile(settings,'{"preserve":"settings"}\n'); await writeFile(history,'{"preserve":"history"}\n');
+    execFileSync('bash',['scripts/install-desktop.sh','--apply'],{cwd:process.cwd(),env,stdio:'pipe'});
+    assert.equal((await stat(join(home,'.local','bin','covil-inspect'))).mode & 0o111,0o111);
+    assert.match(await readFile(join(home,'.local','share','applications','org.covil.inspect.desktop'),'utf8'),/Name=COVIL Inspect/);
+    execFileSync('bash',['scripts/install-desktop.sh','--apply'],{cwd:process.cwd(),env,stdio:'pipe'});
+    assert.equal(await readFile(settings,'utf8'),'{"preserve":"settings"}\n');
+    assert.equal(await readFile(history,'utf8'),'{"preserve":"history"}\n');
+    execFileSync('bash',['scripts/uninstall-desktop.sh'],{cwd:process.cwd(),env,input:'REMOVER\n',stdio:'pipe'});
+    assert.equal(await access(join(home,'.local','opt','covil-inspect')).then(()=>true,()=>false),false);
+    assert.equal(await readFile(settings,'utf8'),'{"preserve":"settings"}\n');
+    assert.equal(await readFile(history,'utf8'),'{"preserve":"history"}\n');
+    execFileSync('bash',['scripts/uninstall-desktop.sh','--remove-data'],{cwd:process.cwd(),env,input:'REMOVER\nAPAGAR-DADOS\n',stdio:'pipe'});
+    assert.equal(await access(join(home,'.local','share','covil-inspect')).then(()=>true,()=>false),false);
+    assert.equal(await access(join(home,'.config','covil-inspect')).then(()=>true,()=>false),false);
+  } finally { await rm(home,{recursive:true,force:true}); }
 });
 
 test('simulated desktop workflow ingests CTRL-009, preserves an undetermined opinion, externalizes signature, and verifies without paid services', async () => {

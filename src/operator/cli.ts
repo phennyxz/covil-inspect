@@ -12,7 +12,8 @@ export async function runOperatorCli(args = process.argv.slice(2)): Promise<numb
   const store = new OperatorStore(); await store.initialize();
   const runtime = new OperatorRuntime(store);
   if (command === 'diagnose') {
-    const result = await runtime.diagnose(); process.stdout.write(`${JSON.stringify(result, null, 2)}\n`); return 0;
+    try { const result = await runtime.diagnose(); process.stdout.write(`${JSON.stringify(result, null, 2)}\n`); return 0; }
+    finally { await store.close(); }
   }
   const app = await createOperatorApplication({ store, runtime, openBrowser: !args.includes('--no-open') });
   process.stdout.write(`COVIL Inspect local: ${app.url}\n`);

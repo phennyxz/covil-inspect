@@ -1,6 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { chmod, lstat, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
-import { homedir, userInfo } from 'node:os';
+import { createHash, createPublicKey, randomUUID } from 'node:crypto';
+import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, unlink } from 'node:fs/promises';
+import { homedir, hostname, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 export type RunState = 'receiving' | 'processing' | 'completed' | 'partial' | 'failed' | 'interrupted';
@@ -105,24 +105,94 @@ export function defaultOperatorPaths(env: NodeJS.ProcessEnv = process.env) {
 
 export class OperatorStore {
   readonly paths: ReturnType<typeof defaultOperatorPaths>;
+  private initialization: Promise<void> | undefined;
+  private lockOwned = false;
+  private applicationClaimed = false;
+  private readonly lockToken = randomUUID();
   constructor(paths = defaultOperatorPaths()) { this.paths = paths; }
 
-  async initialize(): Promise<void> {
-    for (const directory of [this.paths.dataRoot, this.paths.configRoot, this.paths.quarantine, this.paths.history, this.paths.evidence, this.paths.artifacts]) await ensurePrivateDirectory(directory);
-    for (const name of await readdir(this.paths.history)) {
-      if (!/^[0-9a-f-]{36}\.json$/.test(name)) continue;
-      const id = name.slice(0, -5);
-      if (!runIdPattern.test(id)) continue;
-      try {
-        const record = await this.getRun(id);
-        if (record.state === 'receiving' || record.state === 'processing') {
-          record.state = 'interrupted'; record.failureCode = 'operator_process_interrupted'; record.updatedAt = new Date().toISOString();
-          record.stages.push({ at: record.updatedAt, stage: 'recovery', state: 'interrupted', code: record.failureCode });
-          await this.saveRun(record);
-        }
-      } catch { /* A corrupt record remains available for manual diagnosis; it is never treated as completed. */ }
-    }
+  initialize(): Promise<void> {
+    if (this.initialization) return this.initialization;
+    const pending = this.initializeExclusive();
+    this.initialization = pending.catch(error => { this.initialization = undefined; throw error; });
+    return this.initialization;
   }
+
+  private async initializeExclusive(): Promise<void> {
+    await ensurePrivateDirectory(this.paths.dataRoot);
+    await this.acquireInstanceLock();
+    try {
+      for (const directory of [this.paths.configRoot, this.paths.quarantine, this.paths.history, this.paths.evidence, this.paths.artifacts]) await ensurePrivateDirectory(directory);
+      for (const name of await readdir(this.paths.history)) {
+        if (!/^[0-9a-f-]{36}\.json$/.test(name)) continue;
+        const id = name.slice(0, -5);
+        if (!runIdPattern.test(id)) continue;
+        try {
+          const record = await this.getRun(id);
+          if (record.state === 'receiving' || record.state === 'processing') {
+            record.state = 'interrupted'; record.failureCode = 'operator_process_interrupted'; record.updatedAt = new Date().toISOString();
+            record.stages.push({ at: record.updatedAt, stage: 'recovery', state: 'interrupted', code: record.failureCode });
+            await this.saveRun(record);
+          }
+        } catch { /* A corrupt record remains available for manual diagnosis; it is never treated as completed. */ }
+      }
+    } catch (error) { await this.releaseInstanceLock(); throw error; }
+  }
+
+  private async acquireInstanceLock(): Promise<void> {
+    const lockPath = join(this.paths.dataRoot, '.operator-instance-lock');
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        await mkdir(lockPath, { mode: 0o700 });
+        const owner = { schemaVersion:'covil.inspect.operator-lock/1', pid:process.pid, hostname:hostname(), processStartToken:await readProcessStartToken(process.pid), token:this.lockToken, createdAt:new Date().toISOString() };
+        const handle = await open(join(lockPath, 'owner.json'), 'wx', 0o600);
+        try { await handle.writeFile(`${JSON.stringify(owner)}\n`); await handle.sync(); } finally { await handle.close(); }
+        this.lockOwned = true;
+        return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+          await rm(lockPath, { recursive:true, force:true }).catch(() => undefined);
+          throw new Error('operator_lock_create_failed');
+        }
+      }
+      const existing = await inspectInstanceLock(lockPath);
+      if (existing === 'active') throw new Error('operator_already_running');
+      if (existing === 'initializing') throw new Error('operator_lock_initializing');
+      if (existing === 'invalid') throw new Error('operator_lock_invalid');
+      const stalePath = `${lockPath}.stale-${randomUUID()}`;
+      try { await rename(lockPath, stalePath); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw new Error('operator_lock_recovery_failed');
+      }
+      await rm(stalePath, { recursive:true, force:true });
+    }
+    throw new Error('operator_lock_contention');
+  }
+
+  private async releaseInstanceLock(): Promise<void> {
+    if (!this.lockOwned) return;
+    const lockPath = join(this.paths.dataRoot, '.operator-instance-lock');
+    try {
+      const owner = JSON.parse(await readFile(join(lockPath, 'owner.json'), 'utf8')) as { token?:unknown; pid?:unknown; hostname?:unknown };
+      if (owner.token === this.lockToken && owner.pid === process.pid && owner.hostname === hostname()) await rm(lockPath, { recursive:true, force:true });
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('operator_lock_release_failed'); }
+    this.lockOwned = false;
+  }
+
+  async close(): Promise<void> {
+    if (this.applicationClaimed) throw new Error('operator_application_active');
+    if (this.initialization) await this.initialization.catch(() => undefined);
+    await this.releaseInstanceLock();
+    this.initialization = undefined;
+  }
+
+  claimApplication(): void {
+    if (this.applicationClaimed) throw new Error('operator_application_already_started');
+    if (!this.lockOwned) throw new Error('operator_storage_lock_required');
+    this.applicationClaimed = true;
+  }
+
+  releaseApplication(): void { this.applicationClaimed = false; }
 
   async getSettings(): Promise<OperatorSettings> {
     try {
@@ -134,7 +204,11 @@ export class OperatorStore {
       const value = raw as Partial<OperatorSettings>;
       const allowed = Object.keys(DEFAULT_OPERATOR_SETTINGS);
       if (Object.keys(value).some(key => !allowed.includes(key))) throw new Error('operator_settings_unknown_field');
-      return { ...DEFAULT_OPERATOR_SETTINGS, ...value };
+      const settings = { ...DEFAULT_OPERATOR_SETTINGS, ...value };
+      for (const setting of Object.values(settings)) if (typeof setting === 'string' && /-----BEGIN [^-]*PRIVATE KEY-----/.test(setting)) throw new Error('private_key_not_allowed');
+      validateEd25519PublicKeyPem(settings.issuerPublicKeyPem);
+      validateEd25519PublicKeyPem(settings.offlineTrustedPublicKeyPem);
+      return settings;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...DEFAULT_OPERATOR_SETTINGS };
       throw error;
@@ -142,6 +216,9 @@ export class OperatorStore {
   }
 
   async saveSettings(value: OperatorSettings): Promise<void> {
+    for (const setting of Object.values(value)) if (typeof setting === 'string' && /-----BEGIN [^-]*PRIVATE KEY-----/.test(setting)) throw new Error('private_key_not_allowed');
+    validateEd25519PublicKeyPem(value.issuerPublicKeyPem);
+    validateEd25519PublicKeyPem(value.offlineTrustedPublicKeyPem);
     await ensurePrivateDirectory(this.paths.configRoot);
     await atomicPrivateWrite(this.paths.settings, Buffer.from(`${JSON.stringify(value, null, 2)}\n`));
   }
@@ -248,6 +325,57 @@ export class OperatorStore {
     if (record.schemaVersion !== 'covil.inspect.signing-draft/1' || record.id !== id) throw new Error('operator_draft_invalid');
     return record;
   }
+}
+
+type ExistingLockState = 'active' | 'initializing' | 'stale' | 'invalid';
+
+export function validateEd25519PublicKeyPem(pem: string): void {
+  if (!pem) return;
+  if (/-----BEGIN [^-]*PRIVATE KEY-----/.test(pem)) throw new Error('private_key_not_allowed');
+  const normalized = pem.replaceAll('\r\n', '\n');
+  const lines = normalized.endsWith('\n') ? normalized.slice(0, -1).split('\n') : normalized.split('\n');
+  if (lines.length < 3 || lines[0] !== '-----BEGIN PUBLIC KEY-----' || lines.at(-1) !== '-----END PUBLIC KEY-----') throw new Error('public_key_pem_invalid');
+  const encodedLines = lines.slice(1, -1);
+  if (encodedLines.some(line => line.length < 1 || line.length > 64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(line))) throw new Error('public_key_pem_invalid');
+  const encoded = encodedLines.join('');
+  const der = Buffer.from(encoded, 'base64');
+  if (!der.length || der.toString('base64') !== encoded) throw new Error('public_key_pem_invalid');
+  let key;
+  try { key = createPublicKey(pem); } catch { throw new Error('public_key_invalid'); }
+  if (key.type !== 'public') throw new Error('public_key_must_be_public');
+  if (key.asymmetricKeyType !== 'ed25519') throw new Error('public_key_must_be_ed25519');
+}
+
+async function inspectInstanceLock(path: string): Promise<ExistingLockState> {
+  let directory;
+  try { directory = await lstat(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'stale'; throw new Error('operator_lock_inspection_failed'); }
+  if (directory.isSymbolicLink() || !directory.isDirectory() || directory.uid !== (typeof process.getuid === 'function' ? process.getuid() : userInfo().uid)) return 'invalid';
+  let ownerInfo;
+  try { ownerInfo = await lstat(join(path, 'owner.json')); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'invalid';
+    return Date.now() - directory.mtimeMs > 15_000 ? 'stale' : 'initializing';
+  }
+  if (ownerInfo.isSymbolicLink() || !ownerInfo.isFile() || ownerInfo.size > 4096 || (ownerInfo.mode & 0o077) !== 0 || ownerInfo.uid !== directory.uid) return 'invalid';
+  try {
+    const owner = JSON.parse(await readFile(join(path, 'owner.json'), 'utf8')) as Record<string, unknown>;
+    if (owner.schemaVersion !== 'covil.inspect.operator-lock/1' || !Number.isSafeInteger(owner.pid) || (owner.pid as number) < 1 || typeof owner.hostname !== 'string' || typeof owner.token !== 'string' || !/^[0-9a-f-]{36}$/.test(owner.token)) return 'invalid';
+    if (owner.hostname !== hostname()) return 'active';
+    const currentStartToken = await readProcessStartToken(owner.pid as number);
+    if (typeof owner.processStartToken === 'string' && currentStartToken && owner.processStartToken !== currentStartToken) return 'stale';
+    try { process.kill(owner.pid as number, 0); return 'active'; }
+    catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH' ? 'stale' : 'active'; }
+  } catch { return 'invalid'; }
+}
+
+async function readProcessStartToken(pid: number): Promise<string | null> {
+  if (!Number.isSafeInteger(pid) || pid < 1) return null;
+  try {
+    const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
+    const closing = stat.lastIndexOf(')');
+    if (closing < 0) return null;
+    const fields = stat.slice(closing + 1).trim().split(/\s+/);
+    return fields[19] ?? null; // Linux procfs field 22, start time, disambiguates PID reuse.
+  } catch { return null; }
 }
 
 export function safeDisplayName(value: string): string {

@@ -37,7 +37,6 @@ cp -- "$ROOT_DIR/scripts/check-dependencies.sh" "$stage/scripts/check-dependenci
 printf '#!/usr/bin/env bash\nset -euo pipefail\nexec node %q/dist/src/operator/cli.js "$@"\n' "$APP_DIR" > "$stage/covil-inspect"
 chmod 0755 "$stage/covil-inspect"
 backup=$(mktemp -d "$HOME/.local/opt/.covil-inspect-backup.XXXXXX")
-rmdir -- "$backup"
 if [[ -d "$APP_DIR" ]]; then mv -- "$APP_DIR" "$backup/covil-inspect"; fi
 if ! mv -- "$stage" "$APP_DIR"; then
   if [[ -d "$backup/covil-inspect" ]]; then mv -- "$backup/covil-inspect" "$APP_DIR"; fi
