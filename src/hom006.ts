@@ -106,13 +106,29 @@ function isCanonicalTime(value: string): boolean { return Number.isFinite(Date.p
 function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value) && typeof value === 'object' && !Array.isArray(value); }
 function utf8Compare(a: string, b: string): number { return Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8')); }
 
-function privacyCheck(opinionBytes: Buffer, protectedValues: readonly string[]): void {
-  const text = opinionBytes.toString('utf8');
-  if (/-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----/.test(text)) throw new OpinionPrivacyError('private_key_material_in_report');
-  if (/(?:^|["\s])(?:\/home\/|\/root\/|\/tmp\/|[A-Za-z]:\\Users\\)/m.test(text)) throw new OpinionPrivacyError('absolute_host_path_in_report');
+function privacyStrings(value: unknown, output: string[] = []): string[] {
+  if (typeof value === 'string') output.push(value);
+  else if (Array.isArray(value)) for (const item of value) privacyStrings(item, output);
+  else if (isRecord(value)) for (const [key, item] of Object.entries(value)) { output.push(key); privacyStrings(item, output); }
+  return output;
+}
+
+const absoluteHostPathPatterns = [
+  /(?:^|[\s"'=:(])\/(?:home|root|tmp|var|etc|opt|usr|mnt|media|run|private|Users|Volumes|System|Library|Applications|srv|proc|dev|workspace|workspaces|app|data)(?:\/|$)/,
+  /(?:^|[\s"'=:(])~[\\/]/,
+  /\bfile:\/\/\/(?:home|root|tmp|var|etc|opt|usr|mnt|media|run|private|Users|Volumes|System|Library|Applications|srv|proc|dev)(?:\/|$)/i,
+  /(?:^|[\s"'=:(])[A-Za-z]:[\\/](?:[^\\/\s"'<>]+[\\/])*[^\\/\s"'<>]*/,
+  /(?:^|[\s"'=:(])\\\\[^\\/\s"'<>]+[\\/][^\\/\s"'<>]+/,
+];
+
+function privacyCheck(payloads: readonly unknown[], protectedValues: readonly string[]): void {
+  const strings = payloads.flatMap(value => privacyStrings(value));
+  const text = payloads.map(value => JSON.stringify(value)).join('\n');
+  if (strings.some(value => /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----/.test(value))) throw new OpinionPrivacyError('private_key_material_in_payload');
+  if (strings.some(value => absoluteHostPathPatterns.some(pattern => pattern.test(value)))) throw new OpinionPrivacyError('absolute_host_path_in_payload');
   for (const value of protectedValues) {
     if (typeof value !== 'string' || value.length < 4) throw new OpinionPrivacyError('invalid_protected_value');
-    if (text.includes(value)) throw new OpinionPrivacyError('protected_package_value_in_report');
+    if (text.includes(value)) throw new OpinionPrivacyError('protected_package_value_in_payload');
   }
 }
 
@@ -196,7 +212,6 @@ function validateEmissionInput(opinion: Hom005Opinion, options: OpinionPackageOp
 function createUnsignedParts(opinion: Hom005Opinion, keyId: string, options: OpinionPackageOptions) {
   validateEmissionInput(opinion, options);
   const reportBytes = jsonBytes(opinion);
-  privacyCheck(reportBytes, options.protectedValues ?? []);
   const manifest = {
     sdpVersion: '0.1', id: 'org.covil.inspect.opinion', name: 'COVIL Inspect — Parecer', version: '1.1.0',
     kind: 'inspection-report', purpose: 'Parecer automatizado HOM-005 emitido pelo COVIL Inspect; não autoriza distribuição.',
@@ -214,6 +229,7 @@ function createUnsignedParts(opinion: Hom005Opinion, keyId: string, options: Opi
   ] };
   if (!validInventory(inventory)) throw new InvalidOpinionPackage('invalid_sdp_inventory');
   const inventoryBytes = jsonBytes(inventory);
+  privacyCheck([opinion, manifest, inventory], options.protectedValues ?? []);
   const files = new Map<string, Buffer>([['sdp.json', manifestBytes], ['integrity.json', inventoryBytes], ['report.json', reportBytes]]);
   const bytes = writeZip(files, options.maxPackageBytes ?? HOM006_MAX_PACKAGE_BYTES);
   return { files, bytes, reportBytes, reportSnapshot: reportBytes.toString('hex'), inventoryBytes, messageToSign: Buffer.concat([SIGNING_PREFIX, inventoryBytes]) };
@@ -319,11 +335,20 @@ export async function verifyOpinionPackage(bytes: Buffer, options: VerifyOpinion
   let identity: OpinionVerification['identity'] = 'unavailable';
   const keyState: OpinionVerification['keyState'] = lookup.status === 'found' ? lookup.keyState : lookup.status;
   if (lookup.status === 'found') {
-    signature = hashKeyId(lookup.publicKey) === parsed.signature.keyId && verifySdpSignature(parsed.inventoryBytes, parsed.signature, lookup.publicKey) ? 'valid' : 'invalid';
+    signature = 'invalid';
+    let keyFingerprintMatches = false;
+    try { keyFingerprintMatches = hashKeyId(lookup.publicKey) === parsed.signature.keyId; } catch { /* malformed or incompatible trust material */ }
+    if (!keyFingerprintMatches) diagnostics.push('trusted_public_key_invalid_or_fingerprint_mismatch');
+    else {
+      try { signature = verifySdpSignature(parsed.inventoryBytes, parsed.signature, lookup.publicKey) ? 'valid' : 'invalid'; }
+      catch { signature = 'invalid'; }
+      if (signature === 'invalid') diagnostics.push('signature_invalid');
+    }
     identity = lookup.subjectId === null ? 'not_checked' : lookup.subjectId === creator.id ? 'matched' : 'mismatched';
   }
   const objectBinding = options.originalObject === undefined ? 'not_checked' : sha256(options.originalObject) === typedOpinion.objectSha256 ? 'matched' : 'mismatched';
-  if (signature !== 'valid') diagnostics.push(signature === 'invalid' ? 'signature_invalid' : 'trusted_public_key_unavailable');
+  if (signature === 'unavailable') diagnostics.push('trusted_public_key_unavailable');
+  else if (signature === 'invalid' && !diagnostics.some(code => code === 'signature_invalid' || code === 'trusted_public_key_invalid_or_fingerprint_mismatch')) diagnostics.push('signature_invalid');
   if (identity === 'mismatched') diagnostics.push('issuer_identity_mismatch');
   if (objectBinding === 'mismatched') diagnostics.push('original_object_hash_mismatch');
   const packageIntegrity = metaValid && profileValid && signature === 'valid' && (objectBinding !== 'mismatched') ? 'valid' : 'invalid';

@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
+import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -90,7 +90,7 @@ test('blocks malformed opinions, package secrets, and a signer whose signature i
     const signer = createEd25519Signer(privateKey);
     await assert.rejects(emitOpinionPackage({ ...f.opinion, verdict: 'safe' } as never, signer, { issuerId: 'subject:inspect-test', emittedAt: fixedTime }), /invalid_hom005_schema/);
     await assert.rejects(emitOpinionPackage(f.opinion, signer,
-      { issuerId: 'subject:inspect-test', emittedAt: fixedTime, protectedValues: [f.opinion.objectSha256!] }), /protected_package_value_in_report/);
+      { issuerId: 'subject:inspect-test', emittedAt: fixedTime, protectedValues: [f.opinion.objectSha256!] }), /protected_package_value_in_payload/);
     await assert.rejects(emitOpinionPackage(JSON.parse(JSON.stringify(f.opinion)) as typeof f.opinion, signer,
       { issuerId: 'subject:inspect-test', emittedAt: fixedTime }), /hom005_provenance_not_verified/);
     const persisted = JSON.parse(JSON.stringify(f.opinion)) as typeof f.opinion;
@@ -108,18 +108,70 @@ test('independent verifier distinguishes signature, identity, key state, and ori
   const f = await setup();
   try {
     const emitted = await emitOpinionPackage(f.opinion, createEd25519Signer(privateKey), { issuerId: 'subject:inspect-test', emittedAt: fixedTime });
+    const trustIndependent = await verifyOpinionPackage(emitted.bytes, { resolveKey: lookup({ subjectId: 'subject:other', keyState: 'revoked' }), originalObject: f.bytes });
+    assert.equal(trustIndependent.packageIntegrity, 'valid');
+    assert.equal(trustIndependent.signature, 'valid');
+    assert.equal(trustIndependent.identity, 'mismatched');
+    assert.equal(trustIndependent.keyState, 'revoked');
+    assert.equal(trustIndependent.institutionalAuthority, 'not_verifiable_with_current_ca_contract');
+    assert.equal(trustIndependent.verdict, 'undetermined');
     const checked = await verifyOpinionPackage(emitted.bytes, { resolveKey: lookup({ subjectId: 'subject:other', keyState: 'suspended' }), originalObject: Buffer.from('different object') });
     assert.equal(checked.packageIntegrity, 'invalid');
     assert.equal(checked.signature, 'valid');
     assert.equal(checked.identity, 'mismatched');
     assert.equal(checked.keyState, 'suspended');
     assert.equal(checked.originalObjectBinding, 'mismatched');
+    assert.equal(checked.institutionalAuthority, 'not_verifiable_with_current_ca_contract');
     const unavailable = await verifyOpinionPackage(emitted.bytes, { resolveKey: async () => ({ status: 'unavailable' }) });
     assert.equal(unavailable.signature, 'unavailable');
     assert.equal(unavailable.keyState, 'unavailable');
     const unknown = await verifyOpinionPackage(emitted.bytes, { resolveKey: async () => ({ status: 'unknown' }) });
     assert.equal(unknown.signature, 'unavailable');
     assert.equal(unknown.keyState, 'unknown');
+  } finally { await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test('incompatible and fingerprint-mismatched found keys return structured signature failure and preserve trust metadata', async () => {
+  const f = await setup();
+  try {
+    const emitted = await emitOpinionPackage(f.opinion, createEd25519Signer(privateKey), { issuerId: 'subject:inspect-test', emittedAt: fixedTime });
+    const rsaKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey;
+    const incompatible = await verifyOpinionPackage(emitted.bytes, { resolveKey: lookup({ publicKey: rsaKey }) });
+    assert.equal(incompatible.signature, 'invalid');
+    assert.equal(incompatible.packageIntegrity, 'invalid');
+    assert.equal(incompatible.identity, 'matched');
+    assert.equal(incompatible.keyState, 'active');
+    assert.ok(incompatible.diagnostics.includes('trusted_public_key_invalid_or_fingerprint_mismatch'));
+
+    const otherEd25519 = generateKeyPairSync('ed25519').publicKey;
+    const mismatch = await verifyOpinionPackage(emitted.bytes, { resolveKey: lookup({ publicKey: otherEd25519 }) });
+    assert.equal(mismatch.signature, 'invalid');
+    assert.equal(mismatch.identity, 'matched');
+    assert.equal(mismatch.keyState, 'active');
+    assert.ok(mismatch.diagnostics.includes('trusted_public_key_invalid_or_fingerprint_mismatch'));
+  } finally { await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test('emission privacy gate checks report and manifest paths/secrets while accepting relative labels', async () => {
+  const f = await setup();
+  try {
+    const signer = createEd25519Signer(privateKey);
+    for (const issuerName of [
+      '/var/lib/covil-inspect/private/token',
+      '/Users/operator/Library/Secrets/token',
+      'file:///Users/operator/Library/Secrets/token',
+      '~/private/token',
+      'D:\\Users\\operator\\AppData\\Local\\token',
+      'E:/ProgramData/COVIL/credential',
+      '\\\\build-host\\share\\private\\token',
+    ]) {
+      await assert.rejects(emitOpinionPackage(f.opinion, signer, { issuerId: 'subject:inspect-test', issuerName, emittedAt: fixedTime }), /absolute_host_path_in_payload/);
+    }
+    const syntheticCredential = 'covil_synthetic_credential_NEVER_VALID_92841';
+    await assert.rejects(emitOpinionPackage(f.opinion, signer, { issuerId: 'subject:inspect-test', issuerName: syntheticCredential,
+      emittedAt: fixedTime, protectedValues: [syntheticCredential] }), /protected_package_value_in_payload/);
+    const allowed = await emitOpinionPackage(f.opinion, signer, { issuerId: 'subject:inspect-test', issuerName: 'release/build/source', emittedAt: fixedTime });
+    assert.equal((await verifyOpinionPackage(allowed.bytes, { resolveKey: lookup() })).packageIntegrity, 'valid');
   } finally { await rm(f.directory, { recursive: true, force: true }); }
 });
 
