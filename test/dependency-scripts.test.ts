@@ -213,3 +213,18 @@ test('self-test regressions cover bootstrap mounts, read-only proof, network par
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+ test('integrated setup plan never invokes npm or sudo and rejects unknown options', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'inspect-setup-plan-'));
+  try {
+    const marker = join(dir, 'called');
+    for (const name of ['npm', 'sudo']) await writeFile(join(dir, name), `#!/bin/sh\nprintf called > '${marker}'\nexit 99\n`, { mode: 0o755 });
+    const env = { ...process.env, PATH: `${dir}:/usr/bin:/bin` };
+    const plan = spawnSync('/bin/bash', ['scripts/setup-local.sh'], { encoding: 'utf8', env });
+    assert.equal(plan.status, 0, plan.stderr);
+    assert.match(plan.stdout, /--apply/);
+    const invalid = spawnSync('/bin/bash', ['scripts/setup-local.sh', '--unknown'], { encoding: 'utf8', env });
+    assert.equal(invalid.status, 2);
+    await assert.rejects(readFile(marker), { code: 'ENOENT' });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
