@@ -97,6 +97,18 @@ function snapshotRound(round: LocalRound | null): StoredProvenance['deterministi
 export class OperatorRuntime {
   constructor(readonly store: OperatorStore) {}
 
+  async probeVertex(settings: OperatorSettings) {
+    const configuration = buildGeminiConfiguration(settings, false);
+    const provider = new VertexGeminiProvider(configuration);
+    try {
+      const tokens = await provider.countTokens([{role:'user',parts:[{text:'COVIL connectivity test. No package data.'}]}], false, AbortSignal.timeout(configuration.requestTimeoutMs));
+      return {status:'verified', model:configuration.model, tokens, generationCalls:0};
+    } catch (error) {
+      const status = (error as {status?: unknown})?.status;
+      return {status:'failed', model:configuration.model, httpStatus:typeof status === 'number' ? status : null, code:status === 401 ? 'vertex_authentication_failed' : status === 403 ? 'vertex_permission_denied' : status === 404 ? 'vertex_model_or_endpoint_not_found' : status === 400 ? 'vertex_request_invalid' : 'vertex_count_tokens_failed', generationCalls:0};
+    }
+  }
+
   async probeCa(baseUrl: string, input: string, expectedSubject = '', format = 'auto') {
     const ca = new CovilCa(new URL(baseUrl));
     const value = input.trim();
@@ -173,7 +185,7 @@ export class OperatorRuntime {
       onStageObservation: event => {
         if (event.stage === 'hom003_failed') pipelineStageFailure = { stage: 'hom003', code: event.failure ?? 'hom003_failed' };
         if (event.stage === 'hom004_completed' && event.failure) pipelineStageFailure = { stage: 'hom004', code: event.failure };
-        input.progress({ stage: event.stage.replace('_', '-'), state: event.stage.endsWith('failed') ? 'failed' : event.stage.endsWith('completed') ? 'completed' : 'started', ...(event.failure ? { code: event.failure } : {}) });
+        input.progress({ stage: event.stage.replace('_', '-'), state: event.failure || event.stage.endsWith('failed') ? 'failed' : event.stage.endsWith('completed') ? 'completed' : 'started', ...(event.failure ? { code: event.failure } : {}) });
       } }));
     const round = pipeline.deterministicRound;
     if (round) {
