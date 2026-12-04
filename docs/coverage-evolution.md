@@ -62,3 +62,20 @@ Uma reexecução preserva a observação anterior. Divergência não apaga DENY;
 Antes de implementar cada COV, identificar arquivos de contrato, consumidores, fixtures e migrações afetados. Testes devem cobrir zero real, desconhecido, não aplicável, execução não iniciada, falha parcial, duplicação, evidência adulterada, conflito entre rodadas e limites. Para cada scanner real, testar controle benigno, controle positivo sintético e falha induzida em ambiente isolado; registrar versão, regras, base, comandos, duração e resultados esperados/observados. Testes simulados não substituem os reais.
 
 A conclusão documental não significa conclusão de código. A revisão final exige conferir links, terminologia, schemas vigentes, política e manual contra a mesma revisão do repositório. Pendências devem ser explícitas; não declarar homologação positiva até evidência operacional suficiente. Nenhuma mudança de política, schema executável ou código é autorizada por este documento isoladamente.
+
+## Inventário de schemas vigentes
+
+Inventário conferido na revisão 0a5f38b5556576b236af33ca1cb08be3c16782e5. Esta conferência identifica contratos e fronteiras, não substitui testes de validação semântica.
+
+| Arquivo em src/schemas | Fronteira COV |
+|---|---|
+| integrity.schema.json | Inventário SDP; preservar contrato externo |
+| sdp.schema.json | Manifesto SDP; preservar contrato externo |
+| signature.schema.json | Envelope de assinatura; preservar contrato externo |
+| vlg.schema.json | Manifesto VLG 0.1; preservar contrato externo |
+| inspector-result.schema.json | Resultado 0.1 fechado; contagens inteiras e evidências privadas; evolução versionada necessária |
+| ai-analysis.schema.json | Resposta do modelo v3; não confundir com evidência determinística |
+| hom004-result.schema.json | Resultado contextual 1.7; inclui deterministicResults, deterministicCoverage e institutionalSufficiency; revisar consumidores antes de migrar |
+| hom005-opinion.schema.json | Parecer 1.1 fechado, política 1.2 e 17 regras; alterações incompatíveis exigem nova identidade |
+
+A migração deve preservar os bytes e hashes dos artefatos históricos. Leitores legados não devem receber campos novos sem negociação de versão. A observação privada experimental não é um novo schema institucional ratificado. A verificação de links internos ainda requer execução integral; o inventário de arquivos foi obtido, mas a leitura em lote atingiu o limite de operações do conector.
