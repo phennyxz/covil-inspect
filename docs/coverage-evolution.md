@@ -78,7 +78,7 @@ Inventário conferido na revisão 0a5f38b5556576b236af33ca1cb08be3c16782e5. Esta
 | hom004-result.schema.json | Resultado contextual 1.7; inclui deterministicResults, deterministicCoverage e institutionalSufficiency; revisar consumidores antes de migrar |
 | hom005-opinion.schema.json | Parecer 1.1 fechado, política 1.2 e 17 regras; alterações incompatíveis exigem nova identidade |
 
-A migração deve preservar os bytes e hashes dos artefatos históricos. Leitores legados não devem receber campos novos sem negociação de versão. A observação privada experimental não é um novo schema institucional ratificado. A verificação de links internos ainda requer execução integral; o inventário de arquivos foi obtido, mas a leitura em lote atingiu o limite de operações do conector.
+A migração deve preservar os bytes e hashes dos artefatos históricos. Leitores legados não devem receber campos novos sem negociação de versão. A observação privada experimental não é um novo schema institucional ratificado. A verificação posterior dos caminhos relativos está registrada na seção seguinte.
 
 ## Auditoria de referências e recursos cognitivos
 
@@ -112,3 +112,34 @@ Métricas HOM-004 1.7 usam inteiros não negativos para tokens e campos inputUsa
 ## Gate de desenho antes de codificar
 
 COV-001 deverá definir schema concreto, enums, limites de cardinalidade e representação de evidência antes de modificar adaptadores. COV-004 deverá estabelecer a semântica de PASS/DENY por ferramenta e distinguir achado nativo de violação de política. A política 1.2 continua vigente; não existe autorização implícita para tornar approved alcançável. A revisão documental delimita esses pontos, não os decide antecipadamente.
+
+## Desenho proposto do contrato COV-001
+
+Proposta para ratificação, não schema vigente. Identidade sugerida: covil.coverage-ledger/0.1, independente do InspectorResult legado. Envelope fechado: schemaVersion, inspectionId, objectSha256, inventorySha256, inspectorId, inspectorVersion, configurationSha256, rulesSha256, rounds, units, observations, summary, limitations. Hashes SHA-256 hex minúsculo de 64 caracteres. Identificadores locais únicos, referências resolvidas dentro do envelope ou em evidência privada verificada. Uma mudança de versão/configuração/regras cria outra partição de análise; não mesclar contadores entre partições sem indicar a distinção.
+
+| Registro | Campos mínimos |
+|---|---|
+| Rodada | roundId, kind (initial/complementary), requestedAt, state, invocations |
+| Acionamento | invocationId, startedAt, endedAt, state, scopeUnitIds, operations, evidenceRefs, limitations |
+| Operação | operationId, kind (probe/native_scan/internal_analysis), state, startedAt, endedAt, exitCode, evidenceRefs |
+| Unidade | unitId, kind (file/dependency/library), inventoryRefs, applicability, reason |
+| Observação | invocationId, unitId, submitted, examination, outcome, findingRefs, evidenceRefs, limitations |
+| Resumo | activity, coverageByUnitKind, resultsByUnitKind, findings, completeness |
+
+Estados de acionamento: pending, running, completed, partial, failed, skipped, interrupted. Operação: requested, refused, started, completed, failed, interrupted; uma falha anterior ao início deve manter startedAt null. Datas UTC canônicas; término não antecede início. exitCode null quando não aplicável/desconhecido. Aplicabilidade: eligible, not_applicable, unknown. Submissão: yes, no, unknown. Exame: verified, not_examined, unknown. Resultado: pass, deny, warning, undetermined, not_applicable. PASS exige exame verified e evidência pertinente; DENY exige achado impeditivo comprovado mesmo se o exame global estiver incompleto. WARNING exige ressalva fundamentada; quando exame insuficiente, preservar a ressalva como achado e resultado indeterminado, salvo DENY comprovado. Não aplicável exige motivo e não admite PASS. Não confundir estado operacional completed com resultado pass.
+
+### Contagem e projeção
+
+activity conta roundIds distintos com acionamento, acionamentos por estado, operações nativas efetivamente iniciadas, probes iniciados e análises internas iniciadas; tentativas recusadas são separadas. O contador de orçamento de processos existente é reserva/tentativa, não comprovação de spawn. Registrar eventos do executor e não inferir início pelo contador de orçamento.
+
+Por tipo de unidade, coverage registra scope, eligible, notApplicable, applicabilityUnknown, submitted, examined, skipped, examinationUnknown. Skipped é unidade elegível comprovadamente não examinada por exclusão/omissão registrada, não ausência de achado. Expor contagens comprovadas separadas dos totais desconhecidos; total exato null quando não demonstrável. Resultados consolidados por unidade elegível: deny prevalece sobre indeterminação, warning e pass; sem DENY, lacuna material prevalece sobre warning/pass; warning prevalece sobre pass. Conflito de evidência impede PASS e deve ser registrado; DENY comprovado não é apagado. Resolução posterior exige referência à observação original, justificativa e prova, preservando histórico. Projeção não constitui decisão HOM-005. Achados distintos são identificados por inspetor, regra, unidade, localização e identidade sanitizada; ocorrências repetidas continuam no histórico.
+
+Exemplo: 24 arquivos elegíveis, 24 submetidos, 20 comprovadamente examinados, quatro com exame desconhecido. Entre os 20, 18 PASS, um DENY, um WARNING; quatro UNDETERMINED. Exibir examinados comprovados 20, total efetivo desconhecido, não afirmar quatro ignorados. Segunda rodada sobre os mesmos quatro arquivos aumenta atividade, não o denominador de 24. Não somar dependências a arquivos.
+
+### Limites e persistência
+
+Preservar os limites vigentes: inventário até 4096 entradas, até três análises complementares, escopo complementar até 12 caminhos, orçamento compartilhado de processos e bytes, evidência individual até 8 MiB. Não aumentar limites para acomodar o ledger. Proposta: fragmentar registros por acionamento e tipo de unidade, com índice privado de referências SHA-256; limitar cardinalidades de dependências, observações e bytes totais por orçamento explícito a ratificar em COV-001. Ao exceder limite, registrar incompletude e impedir prova de cobertura integral, nunca truncar silenciosamente. Validar esquema fechado, integridade, unicidade, relações, contadores derivados e pertinência da evidência independentemente do produtor. O formato exato de fragmentação, limites adicionais e regras por ferramenta são decisões pendentes de ratificação, não autorização para modificar a política.
+
+### Casos mínimos de aceite do desenho
+
+Zero elegíveis comprovado; aplicabilidade desconhecida; tentativa recusada sem spawn; scan interrompido; saída agregada sem prova individual; achado impeditivo com cobertura parcial; duplicação de unidade; conflito entre rodadas; configuração alterada; referência inexistente; evidência adulterada; limite excedido; migração de zero legado com basis unknown. Todos devem preservar distinção entre observação, cobertura e veredito.
