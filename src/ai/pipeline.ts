@@ -91,7 +91,7 @@ export async function runHom004Pipeline(input: Hom004PipelineInput): Promise<Hom
     if (!fallbackProvider) {
       if (fallbackConfigurationMissing) providerAttempts.push({ provider: 'ollama', model: 'unconfigured', state: 'failed', failure: 'ollama_fallback_configuration_missing' });
       const result = { state: contextualAnalysis.state, objectSha256: deterministicRound.objectSha256, deterministicRound, contextualAnalysis, failure: contextualAnalysis.failure, providerAttempts } as const;
-      input.onStageObservation?.({ stage: 'hom004_completed', deterministicRound, contextualAnalysis });
+      input.onStageObservation?.({ stage: 'hom004_completed', deterministicRound, contextualAnalysis, ...(contextualAnalysis.failure ? { failure: contextualAnalysis.failure } : {}) });
       const opinion = consolidateOpinion({ inspectionId: input.inspectionId, ingestion: input.ingestion, deterministicRound, contextualAnalysis, generatedAt: new Date().toISOString() });
       input.onStageObservation?.({ stage: 'hom005_completed', deterministicRound, contextualAnalysis, opinion });
       return { ...result, opinion };
@@ -111,7 +111,7 @@ export async function runHom004Pipeline(input: Hom004PipelineInput): Promise<Hom
         ...(fallbackProvider.configurationFingerprint ? { configurationSha256: fallbackProvider.configurationFingerprint } : {}), state: 'failed', failure: 'fallback_identity_or_execution_failed' });
     }
   }
-  input.onStageObservation?.({ stage: 'hom004_completed', deterministicRound, contextualAnalysis });
+  input.onStageObservation?.({ stage: 'hom004_completed', deterministicRound, contextualAnalysis, ...(contextualAnalysis.failure ? { failure: contextualAnalysis.failure } : {}) });
   const opinion = consolidateOpinion({ inspectionId: input.inspectionId, ingestion: input.ingestion, deterministicRound, contextualAnalysis, generatedAt: new Date().toISOString() });
   input.onStageObservation?.({ stage: 'hom005_completed', deterministicRound, contextualAnalysis, opinion });
   return { state: contextualAnalysis.state, objectSha256: deterministicRound.objectSha256, deterministicRound, contextualAnalysis,
