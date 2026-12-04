@@ -27,6 +27,9 @@ export function gitleaksScanArgv(): string[] {
 
 /** Fixed executable, flags and mounts; never interprets package content as arguments or shell. */
 export async function runScan(request: ScanRequest, signal?: AbortSignal, budget?: InspectionBudget): Promise<ScanOutput> {
+  const activity=budget?.activity;
+  const operationId=activity?.request('native_scan',request.kind);
+  const outcome=await (async (): Promise<ScanOutput> => {
   if (process.platform !== 'linux') return { code: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), failure: 'unsupported_platform' };
   if (!isAbsolute(request.inputDirectory)) return { code: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), failure: 'invalid_request' };
   if (('rulesDirectory' in request && !isAbsolute(request.rulesDirectory)) || ('databaseDirectory' in request && !isAbsolute(request.databaseDirectory))) return { code: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), failure: 'invalid_request' };
@@ -60,6 +63,7 @@ export async function runScan(request: ScanRequest, signal?: AbortSignal, budget
   else args.push('/usr/bin/semgrep', 'scan', '--config=/rules/semgrep.yml', '--metrics=off', '--json', '--no-git-ignore', '--disable-version-check', '/input');
   return new Promise(resolve => {
     const child = spawn('/usr/bin/prlimit', args, { shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: '/usr/bin', LANG: 'C.UTF-8' } });
+    child.once('spawn',()=>{if(operationId)activity?.launcherStarted(operationId);});
     const stdout: Buffer[] = [], stderr: Buffer[] = [];
     let size = 0, failure: string | undefined, finished = false;
     const stop = (why: string) => { if (failure) return; failure = why; try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } };
@@ -72,4 +76,15 @@ export async function runScan(request: ScanRequest, signal?: AbortSignal, budget
     child.once('error', () => finish(null, 'unavailable')); child.once('close', code => finish(code));
     if (activeSignal?.aborted) abort();
   });
+  })().catch((error:unknown)=>{if(operationId)activity?.finish(operationId,'failed',null,'executor_exception');throw error;});
+  if(operationId&&activity){
+    const record=activity.snapshot().find(item=>item.operationId===operationId)!;
+    const launched=record.launcherStartedAt!==null;
+    const success=outcome.failure===undefined&&(outcome.code===0||(outcome.code===1&&request.kind!=='yara'&&!/^(?:bwrap|prlimit):/m.test(outcome.stderr.toString('utf8'))));
+    const reason=success?null:outcome.failure??outcome.diagnostic??null;
+    const code=outcome.code;
+    if(launched&&success)activity.start(operationId);
+    activity.finish(operationId,success&&launched?'completed':!launched?'refused':reason==='cancelled'||reason==='timeout'||reason==='aggregate_timeout'||reason==='output_limit'?'interrupted':'failed',launched?code:null,reason);
+  }
+  return outcome;
 }
