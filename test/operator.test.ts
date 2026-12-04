@@ -296,3 +296,21 @@ test('simulated desktop workflow ingests CTRL-009, preserves an undetermined opi
     assert.equal(result.operational, 'not_tested_by_diagnosis');
   }
 });
+
+ test('remote processing policy defaults to deny and explicit environment denial prevails', async () => {
+  const { remoteProcessingAllowed, DEFAULT_OPERATOR_SETTINGS } = await import('../src/operator/store.js');
+  const enabled = { ...DEFAULT_OPERATOR_SETTINGS, remoteProcessingEnabled: true };
+  assert.equal(remoteProcessingAllowed(DEFAULT_OPERATOR_SETTINGS, ''), false);
+  assert.equal(remoteProcessingAllowed(enabled, '0'), false);
+  assert.equal(remoteProcessingAllowed(enabled, 'invalid'), false);
+  assert.equal(remoteProcessingAllowed(DEFAULT_OPERATOR_SETTINGS, '1'), true);
+  const previous = process.env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED;
+  try {
+    delete process.env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED;
+    assert.equal(remoteProcessingAllowed(DEFAULT_OPERATOR_SETTINGS), false);
+    assert.equal(remoteProcessingAllowed(enabled), true);
+  } finally {
+    if (previous === undefined) delete process.env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED;
+    else process.env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED = previous;
+  }
+});
