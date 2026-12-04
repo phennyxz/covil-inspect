@@ -87,3 +87,28 @@ Na revisão ad03c6f7d297949e21694eefa3e0eef28e44e958, foram verificados os camin
 Foram lidos os dois ADRs, AGENTS.md institucional e os dez procedimentos em src/ai/resources. Os métodos preservam a separação entre hipótese, evidência e veredito; não há necessidade de mudar seu conteúdo metodológico para iniciar COV-001. Há, porém, nove procedimentos v1.0 que ainda citam a saída covil.hom004.analysis/1.0; secret-analysis v1.1 cita 1.7. O schema de resultado vigente é 1.7 e a resposta direta do modelo usa ai-analysis v3, não o envelope final do orquestrador. A correção deve distinguir essas duas fronteiras. Como esses Markdown são recursos executáveis de instrução, versionados e vinculados por hash, não serão alterados nesta revisão exclusivamente documental: COV-007 deverá revisar versões, hashes, fixtures e compatibilidade antes de publicar a alteração.
 
 ADR-0002 substitui o gate Gitleaks de ADR-0001 somente para VLG validado e autorizado. A referência à variável de ambiente em ADR-0002 registra o mecanismo original; HOM-007 introduziu preferência local e consentimento por inspeção, sem ampliar os perfis autorizados. A política efetiva deve ser verificada de ponta a ponta antes do aceite operacional. Nenhum ADR histórico é reescrito retroativamente.
+
+## Matriz de rastreabilidade para execução
+
+| ID | Entrada e comportamento esperado | Evidência e teste impeditivo |
+|---|---|---|
+| COV-001 | Resultado legado e novo contrato; validar versão, campos e relações | Fixtures válidas/inválidas, rejeitar campos desconhecidos e contadores incoerentes; legado preservado |
+| COV-002 | Eventos do executor e adaptadores; registrar tentativas, início e término | Reconciliação com eventos de processo; probe não conta como scan; falha pré-spawn não conta execução |
+| COV-003 | Inventário e observações; vincular unidades e consolidar sem duplicação | Hashes e referências verificáveis; testar adulteração, ausência, conflito e repetição |
+| COV-004 | Seis ferramentas e bases fixadas; normalizar resultados específicos do domínio | Controle positivo, negativo e falha real por ferramenta; ausência de prova individual permanece desconhecida |
+| COV-005 | AST/texto e arquivos elegíveis; registrar exame, erro e limitação | Fixtures de parse, arquivo incompatível e indicadores; não inferir execução dinâmica ou classificação etária |
+| COV-006 | Fixtures sintéticas e ambiente isolado; executar bateria reproduzível | Relatório esperado/observado por versão, base, configuração e host; nenhuma falha ocultada |
+| COV-007 | Resultados verificados e contexto autorizado; preservar proveniência e limites | Testes de referências, sanitização, orçamento e instruções versionadas; hipótese não vira prova |
+| COV-008 | Resultados e política versionados; consolidar e emitir sem reinterpretar histórico | Testes de precedência, insuficiência, assinatura e verificação legada; mudança decisória exige aceite próprio |
+| COV-009 | Histórico e resultados do mesmo motor; projetar UI e CLI | Testes de paridade, zero/null, falha, exportação e migração; não exibir segredos |
+| COV-010 | Instalação limpa e atualizada, fixtures e pacote legítimo | Roteiro Xubuntu com evidências reais, recursos, limitações e aceite explícito; não forçar approved |
+
+## Dependências semânticas confirmadas
+
+HOM-004 1.7 referencia diretamente inspector-result-0.1.json em deterministicResults; sua deterministicCoverage é enum complete/partial/failed, não matriz individual. Uma evolução do resultado determinístico exige revisão desse vínculo e dos consumidores. HOM-005 1.1 resume cobertura de segurança em completeForSecurity e listas de inspetores obrigatórios/pendentes; não é substituto da matriz. O schema de resposta direta AI Analysis v3 permite procedureAssessments, mas não o exige no array required: não confundir a exigência institucional de avaliação procedural com garantia estrutural do schema. COV-007 deverá verificar o tratamento local de ausência antes de decidir alteração de contrato.
+
+Métricas HOM-004 1.7 usam inteiros não negativos para tokens e campos inputUsageState/outputUsageState para qualificar disponibilidade. Portanto, a regra null versus zero da nova cobertura não deve ser aplicada retroativamente a essas métricas: zero com estado unavailable não significa consumo comprovadamente nulo. A apresentação deve respeitar o estado e qualquer mudança de representação exige versão compatível.
+
+## Gate de desenho antes de codificar
+
+COV-001 deverá definir schema concreto, enums, limites de cardinalidade e representação de evidência antes de modificar adaptadores. COV-004 deverá estabelecer a semântica de PASS/DENY por ferramenta e distinguir achado nativo de violação de política. A política 1.2 continua vigente; não existe autorização implícita para tornar approved alcançável. A revisão documental delimita esses pontos, não os decide antecipadamente.
