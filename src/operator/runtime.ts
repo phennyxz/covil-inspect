@@ -15,7 +15,7 @@ import { ingest, type IngestionResult } from '../ingest.js';
 import { readQuarantine } from '../receive.js';
 import { readZip } from '../zip.js';
 import type { OpinionKeyLookup, OpinionVerification } from '../hom006.js';
-import { OperatorStore, type OperatorSettings, type OperatorRunRecord } from './store.js';
+import { remoteProcessingAllowed, OperatorStore, type OperatorSettings, type OperatorRunRecord } from './store.js';
 
 const REPOSITORY_ROOT = resolve(dirname(new URL(import.meta.url).pathname), '../../..');
 const SCANNER_CONFIG_KEYS = new Set(['COVIL_INSPECT_DATA_HOME','COVIL_CLAMAV_DB','COVIL_CLAMAV_CERTS','COVIL_YARA_RULES','COVIL_YARA_RULES_LICENSE','COVIL_OSV_DB','COVIL_RETIRE_DB','COVIL_SEMGREP_RULES','COVIL_SEMGREP_RULES_LICENSE']);
@@ -114,7 +114,7 @@ export class OperatorRuntime {
         adcState: adc, apiCallsMade: 0, usageLimits: { maxInputTokens: settings.maxInputTokens, maxOutputTokensPerCall: settings.maxOutputTokens,
           maxTotalOutputTokens: settings.maxTotalOutputTokens, maxGenerationCalls: settings.maxGenerationCalls, maxRetries: settings.maxRetries,
           maxComplementaryAnalyses: settings.maxComplementaryAnalyses, maxEstimatedCostUsd: settings.maxEstimatedCostUsd },
-        remoteProcessingEnvironmentAuthorization: process.env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED === '1' },
+        remoteProcessingEnvironmentAuthorization: remoteProcessingAllowed(settings), remoteProcessingEnabled: settings.remoteProcessingEnabled, remoteProcessingPolicy: process.env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED === undefined ? 'local_preference' : process.env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED === '1' ? 'environment_allowed' : 'environment_denied' },
       ca: { configured: Boolean(settings.caBaseUrl), status: settings.caBaseUrl ? 'configured_not_probed' : 'not_configured', apiCallsMade: 0 },
       externalSigning: { available: Boolean(settings.issuerPublicKeyPem), walletApplicationIntegration: 'not_operationally_validated' } };
   }
@@ -132,9 +132,9 @@ export class OperatorRuntime {
     const settings = await this.store.getSettings();
     const scannerEnv: NodeJS.ProcessEnv = await readScannerEnvironment(this.store.paths.home);
     const ingestion = input.ingestion;
-    const configuration = settings.vertexProject ? buildGeminiConfiguration(settings, input.remoteProcessingAuthorized) : {
+    const configuration = settings.vertexProject ? buildGeminiConfiguration(settings, input.remoteProcessingAuthorized && remoteProcessingAllowed(settings)) : {
       ...DEFAULT_GEMINI_CONFIGURATION, project: '', location: settings.vertexLocation, model: settings.vertexModel,
-      remoteProcessingAuthorized: input.remoteProcessingAuthorized,
+      remoteProcessingAuthorized: input.remoteProcessingAuthorized && remoteProcessingAllowed(settings),
     };
     const yaraRules = scannerEnv.COVIL_YARA_RULES ? { path: scannerEnv.COVIL_YARA_RULES, license: scannerEnv.COVIL_YARA_RULES_LICENSE ?? '' } : undefined;
     const externalTools = {
