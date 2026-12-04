@@ -120,3 +120,31 @@ test('semantic partitions contain bounded records without base64',()=>{
   assert.ok(parsed.fragments.every(ref=>ref.bytes<=256*1024));
   assert.deepEqual(writer.read(index),l);
 });
+
+test('semantic fragments preserve interleaved observation order across rounds',()=>{
+  const store=new EvidenceStore(),l=storedFixture(store),first=l.rounds[0]!.invocations[0]!;
+  l.units.push({...l.units[0]!,unitId:'other',inventoryRefs:[{path:'other.js',sha256:hash}]});
+  first.scopeUnitIds.push('other');
+  l.rounds.push({...l.rounds[0]!,roundId:'second',kind:'complementary',invocations:[{...first,invocationId:'second',operations:[{...first.operations[0]!,operationId:'second-native'}]}]});
+  const original=l.observations[0]!;
+  l.observations.push({...original,invocationId:'second'},{...original,unitId:'other'},{...original,invocationId:'second',unitId:'other'});
+  l.summary=deriveCoverageSummary(l);
+  const writer=new CoverageFragmentStore(store);
+  assert.deepEqual(writer.read(writer.publish(l)),l);
+});
+test('maximum file inventory splits into bounded fragments',()=>{
+  const store=new EvidenceStore(),l=storedFixture(store);
+  const unit=l.units[0]!,observation=l.observations[0]!;
+  for(let i=1;i<4096;i++){
+    const id='file'+i;
+    l.units.push({...unit,unitId:id,inventoryRefs:[{path:id+'.js',sha256:hash}]});
+    l.rounds[0]!.invocations[0]!.scopeUnitIds.push(id);
+    l.observations.push({...observation,unitId:id});
+  }
+  l.summary=deriveCoverageSummary(l);
+  const writer=new CoverageFragmentStore(store),index=writer.publish(l);
+  const parsed=JSON.parse(store.get(index).toString('utf8')) as {fragments:typeof index[]};
+  assert.ok(parsed.fragments.length>4&&parsed.fragments.length<=32);
+  assert.ok(parsed.fragments.every(ref=>ref.bytes<=256*1024));
+  assert.deepEqual(writer.read(index),l);
+});
