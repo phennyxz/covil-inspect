@@ -20,3 +20,39 @@ test('reject duplicate observations and foreign unit',()=>{const l=fixture();l.o
 test('reject missing evidence and unverified pass',()=>{assert.equal(validateCoverageLedger(fixture(),()=>false),false);const l=fixture();l.observations[0]!.examination='unknown';l.summary=deriveCoverageSummary(l);assert.equal(validateCoverageLedger(l,verify),false);});
 test('refused operation is not native execution',()=>{const l=fixture();const op=l.rounds[0]!.invocations[0]!.operations[0]!;op.state='refused';op.startedAt=null;op.exitCode=null;l.observations[0]!.examination='unknown';l.observations[0]!.outcome='undetermined';l.summary=deriveCoverageSummary(l);assert.equal((l.summary as {activity:{nativeScans:number}}).activity.nativeScans,0);assert.equal(validateCoverageLedger(l,verify),true);});
 test('deny requires finding and evidence',()=>{const l=fixture();l.observations[0]!.outcome='deny';l.summary=deriveCoverageSummary(l);assert.equal(validateCoverageLedger(l,verify),false);});
+
+test('repeat examination does not inflate scope and deny survives later pass',()=>{
+  const l=fixture();
+  const initial=l.rounds[0]!, first=initial.invocations[0]!;
+  l.rounds.push({...initial,roundId:'second',kind:'complementary',invocations:[{...first,invocationId:'second-scan',operations:[{...first.operations[0]!,operationId:'second-native'}]}]});
+  l.observations[0]!.outcome='deny';l.observations[0]!.findingRefs=['finding'];
+  l.observations.push({...l.observations[0]!,invocationId:'second-scan',outcome:'pass',findingRefs:[]});
+  const summary=deriveCoverageSummary(l);l.summary=summary;
+  assert.equal(summary.activity.rounds,2);
+  assert.equal(summary.activity.nativeScans,2);
+  assert.deepEqual(summary.resultsByUnitKind.file,{pass:0,deny:1,warning:0,undetermined:0,notApplicable:0});
+  assert.equal(validateCoverageLedger(l,verify),true);
+});
+test('reject fifth round, excessive file inventory and invalid chronology',()=>{
+  const l=fixture();
+  for(let i=0;i<4;i++)l.rounds.push({...l.rounds[0]!,roundId:'r'+i,kind:'complementary',invocations:[]});
+  l.summary=deriveCoverageSummary(l);assert.equal(validateCoverageLedger(l,verify),false);
+  const large=fixture();const unit=large.units[0]!;
+  for(let i=0;i<4096;i++)large.units.push({...unit,unitId:'u'+i,inventoryRefs:[{path:'f'+i,sha256:hash}]});
+  large.summary=deriveCoverageSummary(large);assert.equal(validateCoverageLedger(large,verify),false);
+  const invalid=fixture();invalid.rounds[0]!.invocations[0]!.endedAt='2026-12-03T00:00:00.000Z';
+  assert.equal(validateCoverageLedger(invalid,verify),false);
+});
+test('zero eligible and unknown applicability remain distinct',()=>{
+  const l=fixture();l.units[0]!.applicability='not_applicable';l.units[0]!.reason='outside scope';l.observations=[];
+  l.summary=deriveCoverageSummary(l);assert.equal(validateCoverageLedger(l,verify),true);
+  assert.equal((l.summary as {coverageByUnitKind:{file:{eligible:unknown}}}).coverageByUnitKind.file.eligible,0);
+  l.units[0]!.applicability='unknown';l.summary=deriveCoverageSummary(l);
+  assert.equal(validateCoverageLedger(l,verify),true);
+  assert.equal((l.summary as {coverageByUnitKind:{file:{eligible:unknown}}}).coverageByUnitKind.file.eligible,null);
+});
+test('reject malformed evidence, verifier exception and foreign inventory path',()=>{
+  const l=fixture();assert.equal(validateCoverageLedger(l,()=>{throw new Error('integrity');}),false);
+  l.observations[0]!.evidenceRefs=[{...evidence,sha256:'invalid'}];assert.equal(validateCoverageLedger(l,verify),false);
+  const other=fixture();other.units[0]!.inventoryRefs[0]!.path='../outside';assert.equal(validateCoverageLedger(other,verify),false);
+});
