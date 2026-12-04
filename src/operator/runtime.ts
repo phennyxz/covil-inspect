@@ -15,7 +15,7 @@ import { ingest, type IngestionResult } from '../ingest.js';
 import { readQuarantine } from '../receive.js';
 import { readZip } from '../zip.js';
 import type { OpinionKeyLookup, OpinionVerification } from '../hom006.js';
-import { remoteProcessingAllowed, OperatorStore, type OperatorSettings, type OperatorRunRecord } from './store.js';
+import { normalizeEd25519PublicKey, remoteProcessingAllowed, OperatorStore, type OperatorSettings, type OperatorRunRecord } from './store.js';
 
 const REPOSITORY_ROOT = resolve(dirname(new URL(import.meta.url).pathname), '../../..');
 const SCANNER_CONFIG_KEYS = new Set(['COVIL_INSPECT_DATA_HOME','COVIL_CLAMAV_DB','COVIL_CLAMAV_CERTS','COVIL_YARA_RULES','COVIL_YARA_RULES_LICENSE','COVIL_OSV_DB','COVIL_RETIRE_DB','COVIL_SEMGREP_RULES','COVIL_SEMGREP_RULES_LICENSE']);
@@ -96,6 +96,18 @@ function snapshotRound(round: LocalRound | null): StoredProvenance['deterministi
 
 export class OperatorRuntime {
   constructor(readonly store: OperatorStore) {}
+
+  async probeCa(baseUrl: string, input: string, expectedSubject = '') {
+    const ca = new CovilCa(new URL(baseUrl));
+    const value = input.trim();
+    const pem = /^ed25519-sha256:[0-9a-f]{64}$/.test(value) ? '' : normalizeEd25519PublicKey(value);
+    if (!value) throw new Error('ca_key_required');
+    const keyId = pem ? 'ed25519-sha256:' + createHash('sha256').update(createPublicKey(pem).export({type:'spki',format:'der'}).subarray(-32)).digest('hex') : value;
+    const result = await ca.lookup(keyId);
+    if (result.status !== 'found') return {status:result.status,keyId};
+    const subjectMatches = !expectedSubject || expectedSubject === result.subjectId || 'subject:' + expectedSubject === result.subjectId;
+    return {status:result.state === 'active' && subjectMatches ? 'verified' : 'not_verified', keyId, subjectId:result.subjectId, keyState:result.state, subjectMatches, publicKeyPem:result.publicKey.export({type:'spki',format:'pem'}).toString()};
+  }
 
   async diagnose(): Promise<Record<string, unknown>> {
     const settings = await this.store.getSettings();
