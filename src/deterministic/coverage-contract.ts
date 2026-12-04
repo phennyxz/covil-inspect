@@ -105,3 +105,46 @@ export function validateCoverageLedger(value:unknown, verifyEvidence:(ref:Eviden
   try {if(refs.some(r=>!verifyEvidence(r)))return false;}catch{return false;}
   return equal(l.summary,deriveCoverageSummary(l));
 }
+
+/** Trusted context must originate independently of the ledger producer. */
+export interface CoverageAcceptanceContext {
+  inspectionId:string;
+  objectSha256:string;
+  inventorySha256:string;
+  inspectorId:string;
+  inspectorVersion:string;
+  configurationSha256:string;
+  rulesSha256:string;
+  inventory:ReadonlyMap<string,string>;
+  verifyEvidence:(ref:EvidenceReference)=>boolean;
+  verifyObservation:(observation:Readonly<Observation>,unit:Readonly<Unit>,invocation:Readonly<Invocation>)=>boolean;
+  verifyApplicability:(unit:Readonly<Unit>)=>boolean;
+  verifyOperation:(operation:Readonly<Operation>,invocation:Readonly<Invocation>)=>boolean;
+}
+
+/** Acceptance is deliberately separate from parsing/storage. No default proof provider. */
+export function acceptCoverageLedger(value:unknown,context:CoverageAcceptanceContext):boolean {
+  try {
+    if(!validateCoverageLedger(value,ref=>context.verifyEvidence(ref)))return false;
+    const ledger=value as Ledger & Record<string,unknown>;
+    for(const key of ['inspectionId','objectSha256','inventorySha256','inspectorId','inspectorVersion','configurationSha256','rulesSha256'] as const){
+      if(ledger[key]!==context[key])return false;
+    }
+    const files=ledger.units.filter(u=>u.kind==='file');
+    if(files.length!==context.inventory.size)return false;
+    for(const unit of ledger.units){
+      if(unit.inventoryRefs.some(ref=>context.inventory.get(ref.path)!==ref.sha256))return false;
+      if(!context.verifyApplicability(unit))return false;
+    }
+    const units=new Map(ledger.units.map(u=>[u.unitId,u]));
+    const invocations=new Map(ledger.rounds.flatMap(r=>r.invocations).map(i=>[i.invocationId,i]));
+    for(const invocation of invocations.values()){
+      for(const operation of invocation.operations)if(!context.verifyOperation(operation,invocation))return false;
+    }
+    for(const observation of ledger.observations){
+      const unit=units.get(observation.unitId),invocation=invocations.get(observation.invocationId);
+      if(!unit||!invocation||!context.verifyObservation(observation,unit,invocation))return false;
+    }
+    return true;
+  }catch{return false;}
+}
