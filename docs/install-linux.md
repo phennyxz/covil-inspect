@@ -63,3 +63,7 @@ Além da confirmação `REMOVER`, é necessária a confirmação `APAGAR-DADOS`.
 - Scanner data: configuração preexistente `~/.local/share/covil-inspect/scanner-data.env` (não é criada pelo app).
 
 Os dados podem conter o VLG original e evidências privadas. Faça backup local cifrado e controle acesso ao usuário Linux. Não copie esses diretórios para relatórios públicos.
+
+## Atualização segura
+
+Encadeie build e instalação com && para não instalar após falha de compilação. O instalador isolado ainda não comprova que dist corresponde ao checkout atual. Diagnósticos CA e Vertex estão descritos no [manual](operator-manual.md); não substituem testes operacionais [COV](coverage-evolution.md).
