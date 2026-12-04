@@ -79,3 +79,11 @@ Inventário conferido na revisão 0a5f38b5556576b236af33ca1cb08be3c16782e5. Esta
 | hom005-opinion.schema.json | Parecer 1.1 fechado, política 1.2 e 17 regras; alterações incompatíveis exigem nova identidade |
 
 A migração deve preservar os bytes e hashes dos artefatos históricos. Leitores legados não devem receber campos novos sem negociação de versão. A observação privada experimental não é um novo schema institucional ratificado. A verificação de links internos ainda requer execução integral; o inventário de arquivos foi obtido, mas a leitura em lote atingiu o limite de operações do conector.
+
+## Auditoria de referências e recursos cognitivos
+
+Na revisão ad03c6f7d297949e21694eefa3e0eef28e44e958, foram verificados os caminhos relativos dos links Markdown dos 23 documentos gerais (README e docs/): nenhum destino inexistente. Âncoras e URLs externas não foram verificadas.
+
+Foram lidos os dois ADRs, AGENTS.md institucional e os dez procedimentos em src/ai/resources. Os métodos preservam a separação entre hipótese, evidência e veredito; não há necessidade de mudar seu conteúdo metodológico para iniciar COV-001. Há, porém, nove procedimentos v1.0 que ainda citam a saída covil.hom004.analysis/1.0; secret-analysis v1.1 cita 1.7. O schema de resultado vigente é 1.7 e a resposta direta do modelo usa ai-analysis v3, não o envelope final do orquestrador. A correção deve distinguir essas duas fronteiras. Como esses Markdown são recursos executáveis de instrução, versionados e vinculados por hash, não serão alterados nesta revisão exclusivamente documental: COV-007 deverá revisar versões, hashes, fixtures e compatibilidade antes de publicar a alteração.
+
+ADR-0002 substitui o gate Gitleaks de ADR-0001 somente para VLG validado e autorizado. A referência à variável de ambiente em ADR-0002 registra o mecanismo original; HOM-007 introduziu preferência local e consentimento por inspeção, sem ampliar os perfis autorizados. A política efetiva deve ser verificada de ponta a ponta antes do aceite operacional. Nenhum ADR histórico é reescrito retroativamente.
