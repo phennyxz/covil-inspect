@@ -28,7 +28,7 @@ export interface LocalRound {
   evidenceStore: EvidenceStore;
   limitations: string[];
   budget: ReturnType<InspectionBudget['snapshot']>;
-  activity: ReturnType<InspectionBudget['activity']['snapshot']>;
+  activity?: ReturnType<InspectionBudget['activity']['snapshot']>;
   /** Validated in-memory package files; kept only for the current inspection orchestration. */
   validatedFiles: ReadonlyMap<string, Buffer>;
   /** A bounded, allowlisted rerun over selected validated paths using this round's budget and evidence store. */
