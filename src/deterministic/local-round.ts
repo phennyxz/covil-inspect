@@ -110,7 +110,7 @@ export async function analyzeReadyObject(result: IngestionResult, quarantineDire
   const textDuration = performance.now() - startedText;
   if (!selected || selected === 'text') {
     const inspected: InspectorResult = { inspector: 'text', version: TEXT_DICTIONARY_VERSION, status: 'partial', inputSha256: result.receipt.sha256, configurationSha256: LOCAL_CONFIG_SHA256, rulesSha256: TEXT_RULES_SHA256, observedAt, durationMs: textDuration, findings: textAnalysis.findings, coverage: { ...textAnalysis.coverage, basis: 'submitted-files' }, limitations: textAnalysis.limitations, evidence: [] };
-    const audited = attachCoverageAudit(inspected, selectedFiles, evidenceStore);
+    const audited = attachActivity(attachCoverageAudit(inspected, selectedFiles, evidenceStore),initialRoundId,randomUUID(),previousText);
     results.push(audited);
     options.onInspectorObservation?.({ inspector: 'text', state: 'completed', result: audited });
   }
