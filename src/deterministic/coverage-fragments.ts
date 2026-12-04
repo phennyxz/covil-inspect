@@ -4,6 +4,7 @@ import { validateCoverageLedger } from './coverage-contract.js';
 
 const MAX_BYTES=256*1024, MAX_FRAGMENTS=32;
 const mediaType='application/json';
+const reservations=new WeakMap<EvidenceStore,number>();
 interface Fragment { ordinal:number; data:string }
 interface Index { schemaVersion:'covil.coverage-index/0.1'; fragments:EvidenceReference[] }
 function encode(value:unknown):Buffer {return Buffer.from(JSON.stringify(value),'utf8');}
@@ -16,7 +17,6 @@ function verified(store:EvidenceStore,ref:EvidenceReference):boolean {try{store.
 
 /** One writer per inspection; failed writes retain consumed evidence budget. */
 export class CoverageFragmentStore {
-  private used=0;
   constructor(private readonly store:EvidenceStore){}
   publish(ledger:unknown):EvidenceReference {
     if(!validateCoverageLedger(ledger,r=>verified(this.store,r)))throw new Error('Invalid coverage ledger');
@@ -24,12 +24,12 @@ export class CoverageFragmentStore {
     // Base64 preserves UTF-8 boundaries and makes the byte ceiling deterministic.
     const chunkBytes=192*1024-128;
     const count=Math.ceil(bytes.length/chunkBytes);
-    if(count>MAX_FRAGMENTS-this.used)throw new RangeError('Coverage fragment limit');
+    if(count>MAX_FRAGMENTS-(reservations.get(this.store)??0))throw new RangeError('Coverage fragment limit');
     for(let offset=0;offset<bytes.length;offset+=chunkBytes){
       const fragment:Fragment={ordinal:fragments.length,data:bytes.subarray(offset,offset+chunkBytes).toString('base64')};
       const payload=encode(fragment);
       if(payload.length>MAX_BYTES)throw new RangeError('Coverage fragment size');
-      const ref=this.store.put(payload,mediaType);this.used++;fragments.push(ref);
+      const ref=this.store.put(payload,mediaType);reservations.set(this.store,(reservations.get(this.store)??0)+1);fragments.push(ref);
     }
     const index:Index={schemaVersion:'covil.coverage-index/0.1',fragments};
     const payload=encode(index);
