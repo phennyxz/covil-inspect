@@ -15,6 +15,8 @@ Estado: HOM-002 foi aprovada para execução local; HOM-003 teve os 14 controles
 - [HOM-006](docs/hom-006.md)
 - [HOM-007](docs/hom-007.md)
 
+A evolução de cobertura auditável está em [COV-001–010](docs/coverage-evolution.md). Aceites históricos não equivalem à homologação operacional da versão atual.
+
 V1 desktop local para Linux. [Instalação Linux](docs/install-linux.md) · [manual offline](docs/operator-manual.md) · [homologação Xubuntu](docs/homologation-xubuntu.md).
 
 [Dependências locais no Xubuntu (preliminar)](docs/xubuntu.md).
