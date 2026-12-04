@@ -10,7 +10,7 @@ Use Diagnóstico do ambiente para verificar disponibilidade/versões reportadas 
 
 Em Configurações, o operador pode informar projeto, região, modelo Gemini, limites já aceitos no HOM-004, URL HTTPS da CA e chaves públicas para emissão/verificação offline. Nunca insira chave privada ou senha do Wallet. ADC é configurada fora do Inspect por fluxo oficial e não é exibida. O diagnóstico apenas verifica a presença do arquivo ADC, não autentica nem envia requisição.
 
-Para que a interface sequer permita consentimento de processamento remoto, inicie o processo explicitamente com `COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED=1 covil-inspect desktop`. O gate de ambiente e o consentimento/confirmação por inspeção são necessários; o pacote não pode conceder essa autorização. O atalho normal inicia somente o modo local.
+Habilite processamento remoto nas preferências e confirme separadamente cada inspeção. A variável `COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED=1` permite o gate; qualquer outro valor explícito o bloqueia. Sem a variável, vale a preferência local (desabilitada por padrão). O pacote não concede autorização.
 
 ## Nova inspeção
 
@@ -45,3 +45,7 @@ Após encerramento inesperado, operações em recebimento ou execução reaparec
 ## Atualização e suporte operacional
 
 Use [instalação Linux](install-linux.md) para atualização/desinstalação e [roteiro Xubuntu](homologation-xubuntu.md) para homologação. A implementação não é declaração de homologação: execução real dos oito binários, Vertex faturável, Wallet desktop e CA dependem de preparação, autorização e ação humana.
+
+## Diagnósticos específicos
+
+`covil-inspect ca-check KEY [SUBJECT] [--format auto|pem|hex|base64url|fingerprint|key-id]` consulta a CA configurada. Hexadecimal de 64 caracteres exige formato explícito no modo de consulta. `covil-inspect vertex-check` realiza contagem sintética de tokens, sem geração ou envio de pacote. Nenhum dos comandos certifica uma inspeção completa. A CLI de submissão ainda não está implementada. Ver [evolução de cobertura](coverage-evolution.md).
