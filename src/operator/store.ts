@@ -24,6 +24,7 @@ export interface OperatorRunRecord {
 
 export interface OperatorSettings {
   caBaseUrl: string;
+  remoteProcessingEnabled: boolean;
   vertexProject: string;
   vertexLocation: string;
   vertexModel: string;
@@ -66,7 +67,7 @@ export interface OperatorSigningDraft {
 }
 
 export const DEFAULT_OPERATOR_SETTINGS: OperatorSettings = Object.freeze({
-  caBaseUrl: '', vertexProject: '', vertexLocation: 'global', vertexModel: 'gemini-3.8-flash',
+  remoteProcessingEnabled: false, caBaseUrl: '', vertexProject: '', vertexLocation: 'global', vertexModel: 'gemini-3.8-flash',
   requestTimeoutMs: 180_000, maxWallMs: 600_000, maxInputTokens: 19_000, maxOutputTokens: 8_192,
   maxTotalOutputTokens: 8_192, maxGenerationCalls: 1, maxRetries: 0, maxComplementaryAnalyses: 0,
   maxContextBytes: 384 * 1024, maxEstimatedCostUsd: 0.113, issuerId: '', issuerName: '',
@@ -205,6 +206,7 @@ export class OperatorStore {
       const allowed = Object.keys(DEFAULT_OPERATOR_SETTINGS);
       if (Object.keys(value).some(key => !allowed.includes(key))) throw new Error('operator_settings_unknown_field');
       const settings = { ...DEFAULT_OPERATOR_SETTINGS, ...value };
+      if (typeof settings.remoteProcessingEnabled !== 'boolean') throw new Error('remote_processing_setting_invalid');
       for (const setting of Object.values(settings)) if (typeof setting === 'string' && /-----BEGIN [^-]*PRIVATE KEY-----/.test(setting)) throw new Error('private_key_not_allowed');
       validateEd25519PublicKeyPem(settings.issuerPublicKeyPem);
       validateEd25519PublicKeyPem(settings.offlineTrustedPublicKeyPem);
@@ -216,6 +218,7 @@ export class OperatorStore {
   }
 
   async saveSettings(value: OperatorSettings): Promise<void> {
+    if (typeof value.remoteProcessingEnabled !== 'boolean') throw new Error('remote_processing_setting_invalid');
     for (const setting of Object.values(value)) if (typeof setting === 'string' && /-----BEGIN [^-]*PRIVATE KEY-----/.test(setting)) throw new Error('private_key_not_allowed');
     validateEd25519PublicKeyPem(value.issuerPublicKeyPem);
     validateEd25519PublicKeyPem(value.offlineTrustedPublicKeyPem);
@@ -329,6 +332,22 @@ export class OperatorStore {
 
 type ExistingLockState = 'active' | 'initializing' | 'stale' | 'invalid';
 
+/** Raw hexadecimal is explicitly public key material, never a fingerprint. */
+export function normalizeEd25519PublicKey(value: string): string {
+  const input = value.trim();
+  if (!input) return '';
+  if (/-----BEGIN [^-]*PRIVATE KEY-----/.test(input)) throw new Error('private_key_not_allowed');
+  let raw: Buffer | undefined;
+  if (/^[0-9a-fA-F]{64}$/.test(input)) raw = Buffer.from(input, 'hex');
+  else if (/^[A-Za-z0-9_-]{43}$/.test(input)) {
+    raw = Buffer.from(input, 'base64url');
+    if (raw.toString('base64url') !== input) throw new Error('public_key_invalid');
+  }
+  if (raw) return createPublicKey({key: Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),raw]), format:'der',type:'spki'}).export({format:'pem',type:'spki'}).toString();
+  validateEd25519PublicKeyPem(input);
+  return createPublicKey(input).export({format:'pem',type:'spki'}).toString();
+}
+
 export function validateEd25519PublicKeyPem(pem: string): void {
   if (!pem) return;
   if (/-----BEGIN [^-]*PRIVATE KEY-----/.test(pem)) throw new Error('private_key_not_allowed');
@@ -381,4 +400,8 @@ async function readProcessStartToken(pid: number): Promise<string | null> {
 export function safeDisplayName(value: string): string {
   const base = value.split(/[\\/]/).at(-1) ?? 'package.vlg';
   return base.replace(/[^A-Za-z0-9._ -]/g, '_').slice(0, 128) || 'package.vlg';
+}
+
+export function remoteProcessingAllowed(settings: OperatorSettings, policy = process.env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED): boolean {
+  return policy === '1' || (policy === undefined && settings.remoteProcessingEnabled === true);
 }

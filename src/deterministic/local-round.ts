@@ -13,6 +13,7 @@ import { withMaterializedFiles } from './materialize.js';
 import { inspectYara, type YaraRules } from './yara.js';
 import { inspectGitleaks, inspectOsvScanner, inspectRetireJs, inspectSemgrep, type ExternalToolConfig } from './external-adapters.js';
 import { InspectionBudget } from './budget.js';
+import { attachCoverageAudit } from './coverage-audit.js';
 
 export interface LocalRound {
   status: 'partial';
@@ -59,7 +60,7 @@ export async function analyzeReadyObject(result: IngestionResult, quarantineDire
     const inspectors: InspectorResult[] = [];
     const runExternal = async (inspector: InspectorId, run: () => Promise<InspectorResult>) => {
       options.onInspectorObservation?.({ inspector, state: 'started' });
-      const inspected = await run();
+      const inspected = attachCoverageAudit(await run(), selectedFiles, evidenceStore);
       inspectors.push(inspected);
       options.onInspectorObservation?.({ inspector, state: 'completed', result: inspected });
     };
@@ -79,8 +80,9 @@ export async function analyzeReadyObject(result: IngestionResult, quarantineDire
   const astDuration = performance.now() - startedAst;
   if (!selected || selected === 'covil-ast') {
     const inspected: InspectorResult = { inspector: 'covil-ast', version: `1.1.0;typescript=${ts.version};parse5=8.1.1`, status: 'partial', inputSha256: result.receipt.sha256, configurationSha256: LOCAL_CONFIG_SHA256, rulesSha256: AST_RULES_SHA256, observedAt, durationMs: astDuration, findings: capabilityAnalysis.findings, coverage: { ...capabilityAnalysis.coverage, basis: 'submitted-files' }, limitations: capabilityAnalysis.limitations, evidence: [] };
-    results.push(inspected);
-    options.onInspectorObservation?.({ inspector: 'covil-ast', state: 'completed', result: inspected });
+    const audited = attachCoverageAudit(inspected, selectedFiles, evidenceStore);
+    results.push(audited);
+    options.onInspectorObservation?.({ inspector: 'covil-ast', state: 'completed', result: audited });
   }
   if (!selected || selected === 'text') options.onInspectorObservation?.({ inspector: 'text', state: 'started' });
   const startedText = performance.now();
@@ -88,8 +90,9 @@ export async function analyzeReadyObject(result: IngestionResult, quarantineDire
   const textDuration = performance.now() - startedText;
   if (!selected || selected === 'text') {
     const inspected: InspectorResult = { inspector: 'text', version: TEXT_DICTIONARY_VERSION, status: 'partial', inputSha256: result.receipt.sha256, configurationSha256: LOCAL_CONFIG_SHA256, rulesSha256: TEXT_RULES_SHA256, observedAt, durationMs: textDuration, findings: textAnalysis.findings, coverage: { ...textAnalysis.coverage, basis: 'submitted-files' }, limitations: textAnalysis.limitations, evidence: [] };
-    results.push(inspected);
-    options.onInspectorObservation?.({ inspector: 'text', state: 'completed', result: inspected });
+    const audited = attachCoverageAudit(inspected, selectedFiles, evidenceStore);
+    results.push(audited);
+    options.onInspectorObservation?.({ inspector: 'text', state: 'completed', result: audited });
   }
   const runAdditionalInspector = async (inspector: InspectorId, paths: readonly string[]): Promise<InspectorResult> => {
     const definition = INSPECTORS.find(item => item.id === inspector);

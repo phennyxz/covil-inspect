@@ -10,6 +10,12 @@
 
 As ferramentas ClamAV, YARA, OSV-Scanner, Gitleaks, Retire.js, Semgrep e o runtime Node têm licenças e origens próprias. Consulte os artefatos oficiais/gerenciador da distribuição e as notas de dependências antes de instalar. O script existente `scripts/install-dependencies.sh` é planejamento por padrão; só instala com `--apply`, e algumas ferramentas dependem de privilégio administrativo. A interface não chama esse instalador.
 
+## Configuração integrada
+
+Em um checkout confiável, execute `bash scripts/setup-local.sh` para visualizar o plano e `bash scripts/setup-local.sh --apply` para preparar dependências npm, build, seis inspetores, bases e aplicativo. Execute como usuário comum; os instaladores individuais podem solicitar sudo. Não altera fontes APT nem atualiza feeds existentes explicitamente. Se uma etapa de provisionamento falhar, o aplicativo anterior permanece instalado; alterações já feitas nas dependências e bases não são revertidas. ClamAV requer bases FreshClam disponíveis e Semgrep requer Python 3.12 em x86_64. Versões incompatíveis são recusadas pelos instaladores existentes. O diagnóstico final não certifica operação real.
+
+Para instalação assistida interativa, execute `bash scripts/setup-local.sh --assist`. O assistente apresenta o plano, solicita confirmação antes de alterar o sistema e identifica as cinco etapas. Cancelar não instala nada. O modo `--apply` continua disponível para automação. Gemini e CA permanecem opcionais e devem ser configurados nas preferências do aplicativo.
+
 ## Preparar e instalar
 
 Em um checkout autenticado e revisado:
@@ -57,3 +63,7 @@ Além da confirmação `REMOVER`, é necessária a confirmação `APAGAR-DADOS`.
 - Scanner data: configuração preexistente `~/.local/share/covil-inspect/scanner-data.env` (não é criada pelo app).
 
 Os dados podem conter o VLG original e evidências privadas. Faça backup local cifrado e controle acesso ao usuário Linux. Não copie esses diretórios para relatórios públicos.
+
+## Atualização segura
+
+Encadeie build e instalação com && para não instalar após falha de compilação. O instalador isolado ainda não comprova que dist corresponde ao checkout atual. Diagnósticos CA e Vertex estão descritos no [manual](operator-manual.md); não substituem testes operacionais [COV](coverage-evolution.md).

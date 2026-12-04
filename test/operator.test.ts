@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createOperatorApplication } from '../src/operator/http.js';
 import { OperatorStore } from '../src/operator/store.js';
-import { inspectorDiagnostic, type OperatorProgress, type OperatorRuntime } from '../src/operator/runtime.js';
+import { readScannerEnvironment, inspectorDiagnostic, type OperatorProgress, type OperatorRuntime } from '../src/operator/runtime.js';
 import type { InspectorResult } from '../src/deterministic/contracts.js';
 import { ingest } from '../src/ingest.js';
 import { consolidateOpinion } from '../src/hom005.js';
@@ -106,8 +106,8 @@ test('public Ed25519 PEM settings accept conventional newlines, persist/reload, 
     const settings = { ...(await f.store.getSettings()), issuerId:'subject:test-public-key', issuerPublicKeyPem:multilinePem, offlineTrustedPublicKeyPem:multilinePem };
     const save = await fetch(`${f.app.url}/api/settings`, { method:'POST', headers:{ 'content-type':'application/json', origin:f.app.url, 'x-covil-csrf':csrf }, body:JSON.stringify(settings) });
     assert.equal(save.status,200);
-    assert.equal((await f.store.getSettings()).issuerPublicKeyPem,multilinePem);
-    const restored = new OperatorStore(f.store.paths); assert.equal((await restored.getSettings()).offlineTrustedPublicKeyPem,multilinePem);
+    assert.equal((await f.store.getSettings()).issuerPublicKeyPem,keyObject);
+    const restored = new OperatorStore(f.store.paths); assert.equal((await restored.getSettings()).offlineTrustedPublicKeyPem,keyObject);
     const serialized = await readFile(f.store.paths.settings,'utf8'); assert.doesNotMatch(serialized,/PRIVATE KEY/);
     const privatePem = signingPrivateKey.export({ type:'pkcs8', format:'pem' }).toString();
     const rejectedPrivate = await fetch(`${f.app.url}/api/settings`, { method:'POST', headers:{ 'content-type':'application/json', origin:f.app.url, 'x-covil-csrf':csrf }, body:JSON.stringify({ ...settings, issuerPublicKeyPem:privatePem }) });
@@ -118,7 +118,7 @@ test('public Ed25519 PEM settings accept conventional newlines, persist/reload, 
       const response: Response = await fetch(`${f.app.url}/api/settings`, { method:'POST', headers:{ 'content-type':'application/json', origin:f.app.url, 'x-covil-csrf':csrf }, body:JSON.stringify({ ...settings, issuerPublicKeyPem:invalid }) });
       assert.equal(response.status,400);
     }
-    assert.equal((await f.store.getSettings()).issuerPublicKeyPem,multilinePem);
+    assert.equal((await f.store.getSettings()).issuerPublicKeyPem,keyObject);
   } finally { await f.app.close(); await rm(f.home,{recursive:true,force:true}); }
 });
 
@@ -254,4 +254,63 @@ test('simulated desktop workflow ingests CTRL-009, preserves an undetermined opi
     const exportedReport = await api(`/api/history/${started.id}/report`); assert.equal(exportedReport.status,200);
     assert.equal(JSON.parse(await exportedReport.text()).verdict,'undetermined');
   } finally { await app.close(); await rm(home,{recursive:true,force:true}); }
+});
+
+ test('scanner environment overrides saved values and works without a saved file', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'covil-scanner-env-'));
+  const previous = process.env.COVIL_YARA_RULES;
+  try {
+    process.env.COVIL_YARA_RULES = '/test/environment.yar';
+    assert.equal((await readScannerEnvironment(home)).COVIL_YARA_RULES, '/test/environment.yar');
+    const directory = join(home, '.local', 'share', 'covil-inspect');
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'scanner-data.env'), 'COVIL_YARA_RULES=/test/saved.yar\n', { mode: 0o600 });
+    assert.equal((await readScannerEnvironment(home)).COVIL_YARA_RULES, '/test/environment.yar');
+    delete process.env.COVIL_YARA_RULES;
+    assert.equal((await readScannerEnvironment(home)).COVIL_YARA_RULES, '/test/saved.yar');
+  } finally {
+    if (previous === undefined) delete process.env.COVIL_YARA_RULES;
+    else process.env.COVIL_YARA_RULES = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+ test('installed diagnostic recognizes actual scanner labels and provenance', () => {
+  const output = [
+    'Retire.js: instalado no lockfile e executável (6.1.2); operacional: não testado',
+    'Retire.js: base local configurada e legível',
+    'retirejs: proveniência e tamanhos conferem; hashes completos serão conferidos antes da rodada operacional',
+    'Semgrep: instalado e executável (1.187.0); operacional: não testado',
+    'Semgrep CE: versão compatível com o adaptador',
+    'Semgrep: arquivo local de regras legível',
+    'semgrep: proveniência e tamanhos conferem',
+    'OSV-Scanner: instalado e executável (osv-scanner version: 2.7.1); operacional: não testado',
+    'OSV-Scanner: diretório de base configurado e legível',
+    'osv-scanner: proveniência e tamanhos conferem',
+  ].join('\n');
+  for (const [id, version] of [['retirejs','6.1.2'],['semgrep','1.187.0'],['osv-scanner','osv-scanner version: 2.7.1']] as const) {
+    const result = inspectorDiagnostic(output, id);
+    assert.equal(result.availability, 'available');
+    assert.equal(result.version, version);
+    assert.equal(result.configuration, 'provenance_verified');
+    assert.equal(result.operational, 'not_tested_by_diagnosis');
+  }
+});
+
+ test('remote processing policy defaults to deny and explicit environment denial prevails', async () => {
+  const { remoteProcessingAllowed, DEFAULT_OPERATOR_SETTINGS } = await import('../src/operator/store.js');
+  const enabled = { ...DEFAULT_OPERATOR_SETTINGS, remoteProcessingEnabled: true };
+  assert.equal(remoteProcessingAllowed(DEFAULT_OPERATOR_SETTINGS, ''), false);
+  assert.equal(remoteProcessingAllowed(enabled, '0'), false);
+  assert.equal(remoteProcessingAllowed(enabled, 'invalid'), false);
+  assert.equal(remoteProcessingAllowed(DEFAULT_OPERATOR_SETTINGS, '1'), true);
+  const previous = process.env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED;
+  try {
+    delete process.env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED;
+    assert.equal(remoteProcessingAllowed(DEFAULT_OPERATOR_SETTINGS), false);
+    assert.equal(remoteProcessingAllowed(enabled), true);
+  } finally {
+    if (previous === undefined) delete process.env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED;
+    else process.env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED = previous;
+  }
 });

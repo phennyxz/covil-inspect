@@ -15,7 +15,7 @@ import { ingest, type IngestionResult } from '../ingest.js';
 import { readQuarantine } from '../receive.js';
 import { readZip } from '../zip.js';
 import type { OpinionKeyLookup, OpinionVerification } from '../hom006.js';
-import { OperatorStore, type OperatorSettings, type OperatorRunRecord } from './store.js';
+import { normalizeEd25519PublicKey, remoteProcessingAllowed, OperatorStore, type OperatorSettings, type OperatorRunRecord } from './store.js';
 
 const REPOSITORY_ROOT = resolve(dirname(new URL(import.meta.url).pathname), '../../..');
 const SCANNER_CONFIG_KEYS = new Set(['COVIL_INSPECT_DATA_HOME','COVIL_CLAMAV_DB','COVIL_CLAMAV_CERTS','COVIL_YARA_RULES','COVIL_YARA_RULES_LICENSE','COVIL_OSV_DB','COVIL_RETIRE_DB','COVIL_SEMGREP_RULES','COVIL_SEMGREP_RULES_LICENSE']);
@@ -49,7 +49,7 @@ export async function readScannerEnvironment(home: string): Promise<NodeJS.Proce
   const path = join(home, '.local', 'share', 'covil-inspect', 'scanner-data.env');
   let file;
   try { file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}; throw new Error('scanner_data_configuration_unavailable'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return Object.fromEntries([...SCANNER_CONFIG_KEYS].filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]])); throw new Error('scanner_data_configuration_unavailable'); }
   try {
     const info = await file.stat();
     if (!info.isFile() || info.size > 16_384 || (info.mode & 0o077) !== 0 || (typeof process.getuid === 'function' && info.uid !== process.getuid())) throw new Error('scanner_data_configuration_permissions_invalid');
@@ -67,7 +67,7 @@ export async function readScannerEnvironment(home: string): Promise<NodeJS.Proce
       if (!SCANNER_CONFIG_KEYS.has(key) || /[\r\n\0]/.test(value)) throw new Error('scanner_data_configuration_invalid');
       result[key] = value;
     }
-    for (const key of SCANNER_CONFIG_KEYS) if (process.env[key]) result[key] = process.env[key];
+    for (const key of SCANNER_CONFIG_KEYS) if (process.env[key] !== undefined) result[key] = process.env[key];
     return result;
   } finally { await file.close(); }
 }
@@ -97,11 +97,42 @@ function snapshotRound(round: LocalRound | null): StoredProvenance['deterministi
 export class OperatorRuntime {
   constructor(readonly store: OperatorStore) {}
 
+  async probeVertex(settings: OperatorSettings) {
+    const configuration = buildGeminiConfiguration(settings, false);
+    const provider = new VertexGeminiProvider(configuration);
+    try {
+      const tokens = await provider.countTokens([{role:'user',parts:[{text:'COVIL connectivity test. No package data.'}]}], false, AbortSignal.timeout(provider.configuration.requestTimeoutMs));
+      return {status:'verified', model:configuration.model, tokens, generationCalls:0};
+    } catch (error) {
+      const status = (error as {status?: unknown})?.status;
+      return {status:'failed', model:configuration.model, httpStatus:typeof status === 'number' ? status : null, code:status === 401 ? 'vertex_authentication_failed' : status === 403 ? 'vertex_permission_denied' : status === 404 ? 'vertex_model_or_endpoint_not_found' : status === 400 ? 'vertex_request_invalid' : 'vertex_count_tokens_failed', generationCalls:0};
+    }
+  }
+
+  async probeCa(baseUrl: string, input: string, expectedSubject = '', format = 'auto') {
+    const ca = new CovilCa(new URL(baseUrl));
+    const value = input.trim();
+    if (!value) throw new Error('ca_key_required');
+    const hex = /^[0-9a-fA-F]{64}$/;
+    const id = /^ed25519-sha256:[0-9a-f]{64}$/;
+    if (format === 'auto') {
+      if (hex.test(value)) throw new Error('ca_key_format_ambiguous');
+      format = id.test(value) ? 'key-id' : value.startsWith('-----BEGIN PUBLIC KEY-----') ? 'pem' : 'base64url';
+    }
+    if (!(format === 'key-id' && id.test(value) || (format === 'fingerprint' || format === 'hex') && hex.test(value) || format === 'pem' && value.startsWith('-----BEGIN PUBLIC KEY-----') || format === 'base64url' && /^[A-Za-z0-9_-]{43}$/.test(value))) throw new Error('ca_key_format_invalid');
+    const pem = format === 'key-id' || format === 'fingerprint' ? '' : normalizeEd25519PublicKey(value);
+    const keyId = pem ? 'ed25519-sha256:' + createHash('sha256').update(createPublicKey(pem).export({type:'spki',format:'der'}).subarray(-32)).digest('hex') : format === 'fingerprint' ? 'ed25519-sha256:' + value.toLowerCase() : value;
+    const result = await ca.lookup(keyId);
+    if (result.status !== 'found') return {status:result.status,keyId};
+    const subjectMatches = !expectedSubject || expectedSubject === result.subjectId || 'subject:' + expectedSubject === result.subjectId;
+    return {status:result.state === 'active' && subjectMatches ? 'verified' : 'not_verified', keyId, subjectId:result.subjectId, keyState:result.state, subjectMatches, publicKeyPem:result.publicKey.export({type:'spki',format:'pem'}).toString()};
+  }
+
   async diagnose(): Promise<Record<string, unknown>> {
     const settings = await this.store.getSettings();
     let scannerConfig: NodeJS.ProcessEnv = {}, scannerConfigurationError: string | null = null;
     try { scannerConfig = await readScannerEnvironment(this.store.paths.home); } catch (error) { scannerConfigurationError = safeErrorCode(error, 'scanner_data_configuration_invalid'); }
-    const dependencyCheck = await runDiagnosticScript(REPOSITORY_ROOT);
+    const dependencyCheck = await runDiagnosticScript(REPOSITORY_ROOT, scannerConfig, this.store.paths.home);
     const adcPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
     let adc = 'not_detected';
     if (adcPath) { try { const info = await lstat(adcPath); adc = info.isFile() && !info.isSymbolicLink() ? 'credential_file_present_not_validated' : 'credential_file_unavailable'; } catch { adc = 'credential_file_unavailable'; } }
@@ -114,7 +145,7 @@ export class OperatorRuntime {
         adcState: adc, apiCallsMade: 0, usageLimits: { maxInputTokens: settings.maxInputTokens, maxOutputTokensPerCall: settings.maxOutputTokens,
           maxTotalOutputTokens: settings.maxTotalOutputTokens, maxGenerationCalls: settings.maxGenerationCalls, maxRetries: settings.maxRetries,
           maxComplementaryAnalyses: settings.maxComplementaryAnalyses, maxEstimatedCostUsd: settings.maxEstimatedCostUsd },
-        remoteProcessingEnvironmentAuthorization: process.env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED === '1' },
+        remoteProcessingEnvironmentAuthorization: remoteProcessingAllowed(settings), remoteProcessingEnabled: settings.remoteProcessingEnabled, remoteProcessingPolicy: process.env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED === undefined ? 'local_preference' : process.env.COVIL_HOM004_REMOTE_PROCESSING_AUTHORIZED === '1' ? 'environment_allowed' : 'environment_denied' },
       ca: { configured: Boolean(settings.caBaseUrl), status: settings.caBaseUrl ? 'configured_not_probed' : 'not_configured', apiCallsMade: 0 },
       externalSigning: { available: Boolean(settings.issuerPublicKeyPem), walletApplicationIntegration: 'not_operationally_validated' } };
   }
@@ -132,9 +163,9 @@ export class OperatorRuntime {
     const settings = await this.store.getSettings();
     const scannerEnv: NodeJS.ProcessEnv = await readScannerEnvironment(this.store.paths.home);
     const ingestion = input.ingestion;
-    const configuration = settings.vertexProject ? buildGeminiConfiguration(settings, input.remoteProcessingAuthorized) : {
+    const configuration = settings.vertexProject ? buildGeminiConfiguration(settings, input.remoteProcessingAuthorized && remoteProcessingAllowed(settings)) : {
       ...DEFAULT_GEMINI_CONFIGURATION, project: '', location: settings.vertexLocation, model: settings.vertexModel,
-      remoteProcessingAuthorized: input.remoteProcessingAuthorized,
+      remoteProcessingAuthorized: input.remoteProcessingAuthorized && remoteProcessingAllowed(settings),
     };
     const yaraRules = scannerEnv.COVIL_YARA_RULES ? { path: scannerEnv.COVIL_YARA_RULES, license: scannerEnv.COVIL_YARA_RULES_LICENSE ?? '' } : undefined;
     const externalTools = {
@@ -154,7 +185,7 @@ export class OperatorRuntime {
       onStageObservation: event => {
         if (event.stage === 'hom003_failed') pipelineStageFailure = { stage: 'hom003', code: event.failure ?? 'hom003_failed' };
         if (event.stage === 'hom004_completed' && event.failure) pipelineStageFailure = { stage: 'hom004', code: event.failure };
-        input.progress({ stage: event.stage.replace('_', '-'), state: event.stage.endsWith('failed') ? 'failed' : event.stage.endsWith('completed') ? 'completed' : 'started', ...(event.failure ? { code: event.failure } : {}) });
+        input.progress({ stage: event.stage.replace('_', '-'), state: event.failure || event.stage.endsWith('failed') ? 'failed' : event.stage.endsWith('completed') ? 'completed' : 'started', ...(event.failure ? { code: event.failure } : {}) });
       } }));
     const round = pipeline.deterministicRound;
     if (round) {
@@ -212,9 +243,9 @@ export class OperatorRuntime {
   }
 }
 
-async function runDiagnosticScript(root: string): Promise<{ status: 'completed' | 'failed'; code: number | null; output: string }> {
+async function runDiagnosticScript(root: string, scannerConfig: NodeJS.ProcessEnv, home: string): Promise<{ status: 'completed' | 'failed'; code: number | null; output: string }> {
   return new Promise(resolveResult => {
-    const child = spawn('bash', [join(root, 'scripts/check-dependencies.sh')], { cwd: root, shell: false, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' } });
+    const child = spawn('bash', [join(root, 'scripts/check-dependencies.sh')], { cwd: root, shell: false, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, ...scannerConfig, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' } });
     const chunks: Buffer[] = []; let size = 0;
     const collect = (chunk: Buffer) => { if (size >= 64 * 1024) return; const part = chunk.subarray(0, 64 * 1024 - size); chunks.push(part); size += part.length; };
     child.stdout.on('data', collect); child.stderr.on('data', collect);
@@ -236,17 +267,18 @@ export function inspectorDiagnostic(output: string, id: string) {
   };
   const label = DIAGNOSTIC_LABELS[id];
   if (!label) return { id, availability: 'not_reported', version: null, configuration: 'not_reported', operational: 'not_tested_by_diagnosis', limitations: ['Identificador não reconhecido pelo diagnóstico.'], checks: [] };
-  const checks = output.split('\n').filter(line => line.startsWith(`${label}:`)).map(line => line.slice(0, 512));
-  const probe = checks.find(line => /instalado e executável|ausente;|consulta de versão falhou/.test(line));
-  const version = probe?.match(/instalado e executável \(([^()]{1,120})\)/)?.[1] ?? null;
+  const labels = new Set([label, id, ...(id === 'semgrep' ? ['Semgrep'] : [])]);
+  const checks = output.split('\n').filter(line => labels.has(line.split(':', 1)[0]!)).map(line => line.slice(0, 512));
+  const probe = checks.find(line => /instalado (?:no lockfile )?e executável|ausente;|consulta de versão falhou|versão incompatível ou consulta falhou/.test(line));
+  const version = probe?.match(/instalado (?:no lockfile )?e executável \(([^()]{1,120})\)/)?.[1] ?? null;
   const availability = !probe ? 'not_reported'
     : probe.includes('ausente;') ? 'unavailable'
       : probe.includes('consulta de versão falhou') ? 'version_probe_failed'
         : checks.some(line => /versão (?:não suportada|incompatível)|versão incompatível/.test(line)) ? 'incompatible'
           : 'available';
-  const configurationLines = checks.filter(line => !/instalado e executável|ausente;|consulta de versão falhou/.test(line));
-  const hasVerifiedProvenance = configurationLines.some(line => /proveniência (?:e tamanhos conferem|ainda não preparada|.*validada)/.test(line));
-  const hasReadableConfiguration = configurationLines.some(line => /snapshot local encontrado|arquivo de regras legível|base offline configurado e legível|base local configurada e legível|regras locais legíveis/.test(line));
+  const configurationLines = checks.filter(line => !/instalado (?:no lockfile )?e executável|ausente;|consulta de versão falhou|versão incompatível ou consulta falhou/.test(line));
+  const hasVerifiedProvenance = configurationLines.some(line => /proveniência (?:e tamanhos conferem|.*validada)/.test(line));
+  const hasReadableConfiguration = configurationLines.some(line => /snapshot local encontrado|arquivo de regras legível|base offline configurado e legível|diretório de base configurado e legível|base local configurada e legível|regras locais legíveis|arquivo local de regras legível/.test(line));
   const hasUnavailableConfiguration = configurationLines.some(line => /ausente|inacessível|inconsistente|não configurad|incompatível|falha|ainda não preparada/.test(line));
   const configuration = hasUnavailableConfiguration ? 'incomplete_or_unavailable'
     : hasVerifiedProvenance ? 'provenance_verified'

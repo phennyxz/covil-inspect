@@ -31,7 +31,7 @@ export class CovilCa {
     if (!keyIdPattern.test(keyId)) return { status: 'unknown' };
     const base = new URL(this.baseUrl);
     if (!base.pathname.endsWith('/')) base.pathname += '/';
-    const url = new URL(`v1/keys/${encodeURIComponent(keyId)}`, base);
+    const url = new URL(`v1/keys/${keyId}`, base);
     for (let attempt = 0; attempt <= this.retries; attempt++) {
       try {
         const response = await this.request(url, { redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs), headers: { accept: 'application/json' } });
