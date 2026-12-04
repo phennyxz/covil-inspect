@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deriveCoverageSummary, validateCoverageLedger } from '../src/deterministic/coverage-contract.js';
+import { acceptCoverageLedger, deriveCoverageSummary, validateCoverageLedger, type CoverageAcceptanceContext } from '../src/deterministic/coverage-contract.js';
 
 import { EvidenceStore } from '../src/deterministic/evidence-store.js';
 import { CoverageFragmentStore } from '../src/deterministic/coverage-fragments.js';
@@ -90,4 +90,23 @@ test('storage exhaustion preserves previous evidence and rejects publication',()
 });
 test('missing native evidence prevents publication',()=>{
   assert.throws(()=>new CoverageFragmentStore(new EvidenceStore()).publish(fixture()),/Invalid coverage ledger/);
+});
+
+function acceptanceContext():CoverageAcceptanceContext {
+  return {inspectionId:'inspection',objectSha256:hash,inventorySha256:hash,inspectorId:'clamav',inspectorVersion:'1.5.4',configurationSha256:hash,rulesSha256:hash,inventory:new Map([['game.js',hash]]),verifyEvidence:()=>true,verifyObservation:()=>true,verifyApplicability:()=>true,verifyOperation:()=>true};
+}
+test('independent acceptance binds ledger to trusted inspection and inventory',()=>{
+  const l=fixture(),context=acceptanceContext();
+  assert.equal(acceptCoverageLedger(l,context),true);
+  assert.equal(acceptCoverageLedger(l,{...context,configurationSha256:'b'.repeat(64)}),false);
+  assert.equal(acceptCoverageLedger(l,{...context,inventory:new Map([['game.js','b'.repeat(64)]])}),false);
+  assert.equal(acceptCoverageLedger(l,{...context,inventory:new Map([['game.js',hash],['omitted.js',hash]])}),false);
+});
+test('integrity alone cannot establish semantic acceptance',()=>{
+  const l=fixture(),context=acceptanceContext();
+  assert.equal(validateCoverageLedger(l,context.verifyEvidence),true);
+  assert.equal(acceptCoverageLedger(l,{...context,verifyObservation:()=>false}),false);
+  assert.equal(acceptCoverageLedger(l,{...context,verifyApplicability:()=>false}),false);
+  assert.equal(acceptCoverageLedger(l,{...context,verifyOperation:()=>false}),false);
+  assert.equal(acceptCoverageLedger(l,{...context,verifyObservation:()=>{throw new Error('unavailable');}}),false);
 });
