@@ -93,7 +93,7 @@ export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, 
     const reason=outcome.status==='failed'?outcome.reason:null;
     const code=outcome.status==='failed'?outcome.exitCode??null:0;
     if(launched&&success)activity.start(operationId);
-    activity.finish(operationId,success&&launched?'completed':!launched?'refused':reason==='cancelled'||reason==='timeout'||reason==='aggregate_timeout'||reason==='output_limit'?'interrupted':'failed',launched?code:null,reason);
+    activity.finish(operationId,success&&launched?'completed':!launched?'refused':reason==='cancelled'||reason==='timeout'||reason==='output_limit'?'interrupted':'failed',launched?code:null,reason);
   }
   return outcome;
 }
