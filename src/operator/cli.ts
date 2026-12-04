@@ -6,11 +6,19 @@ import { pathToFileURL } from 'node:url';
 
 export async function runOperatorCli(args = process.argv.slice(2)): Promise<number> {
   const command = args[0] ?? 'desktop';
-  if (!['desktop','diagnose'].includes(command) || args.slice(1).some(arg => arg !== '--no-open')) {
-    process.stderr.write('Uso: covil-inspect [desktop [--no-open] | diagnose]\n'); return 2;
+  if (!(command === 'ca-check' ? args.length === 2 || args.length === 3 : ['desktop','diagnose'].includes(command) && args.slice(1).every(arg => arg === '--no-open'))) {
+    process.stderr.write('Uso: covil-inspect [desktop [--no-open] | diagnose | ca-check KEY [SUBJECT]]\n'); return 2;
   }
   const store = new OperatorStore(); await store.initialize();
   const runtime = new OperatorRuntime(store);
+  if (command === 'ca-check') {
+    try {
+      const settings = await store.getSettings();
+      const result = await runtime.probeCa(settings.caBaseUrl, args[1]!, args[2] ?? settings.issuerId);
+      process.stdout.write(JSON.stringify(result,null,2) + '\n');
+      return result.status === 'verified' ? 0 : 1;
+    } finally { await store.close(); }
+  }
   if (command === 'diagnose') {
     try { const result = await runtime.diagnose(); process.stdout.write(`${JSON.stringify(result, null, 2)}\n`); return 0; }
     finally { await store.close(); }
