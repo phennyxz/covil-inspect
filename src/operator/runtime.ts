@@ -97,12 +97,19 @@ function snapshotRound(round: LocalRound | null): StoredProvenance['deterministi
 export class OperatorRuntime {
   constructor(readonly store: OperatorStore) {}
 
-  async probeCa(baseUrl: string, input: string, expectedSubject = '') {
+  async probeCa(baseUrl: string, input: string, expectedSubject = '', format = 'auto') {
     const ca = new CovilCa(new URL(baseUrl));
     const value = input.trim();
-    const pem = /^ed25519-sha256:[0-9a-f]{64}$/.test(value) ? '' : normalizeEd25519PublicKey(value);
     if (!value) throw new Error('ca_key_required');
-    const keyId = pem ? 'ed25519-sha256:' + createHash('sha256').update(createPublicKey(pem).export({type:'spki',format:'der'}).subarray(-32)).digest('hex') : value;
+    const hex = /^[0-9a-fA-F]{64}$/;
+    const id = /^ed25519-sha256:[0-9a-f]{64}$/;
+    if (format === 'auto') {
+      if (hex.test(value)) throw new Error('ca_key_format_ambiguous');
+      format = id.test(value) ? 'key-id' : value.startsWith('-----BEGIN PUBLIC KEY-----') ? 'pem' : 'base64url';
+    }
+    if (!(format === 'key-id' && id.test(value) || (format === 'fingerprint' || format === 'hex') && hex.test(value) || format === 'pem' && value.startsWith('-----BEGIN PUBLIC KEY-----') || format === 'base64url' && /^[A-Za-z0-9_-]{43}$/.test(value))) throw new Error('ca_key_format_invalid');
+    const pem = format === 'key-id' || format === 'fingerprint' ? '' : normalizeEd25519PublicKey(value);
+    const keyId = pem ? 'ed25519-sha256:' + createHash('sha256').update(createPublicKey(pem).export({type:'spki',format:'der'}).subarray(-32)).digest('hex') : format === 'fingerprint' ? 'ed25519-sha256:' + value.toLowerCase() : value;
     const result = await ca.lookup(keyId);
     if (result.status !== 'found') return {status:result.status,keyId};
     const subjectMatches = !expectedSubject || expectedSubject === result.subjectId || 'subject:' + expectedSubject === result.subjectId;
