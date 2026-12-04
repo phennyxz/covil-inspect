@@ -7,3 +7,5 @@ HOM-004 seleciona procedimentos institucionais versionados por regras determiní
 Evidências registram ferramenta, versão, configuração, hashes, localização, cobertura, limitações, estado e data. Reutilização somente com compatibilidade, atualidade e isolamento entre remetentes; renovar confiança CA e vulnerabilidades independentemente do código. Perfis por SHA-256 exato; hash semântico apenas indício.
 
 Classificação indicativa brasileira L/10/12/14/16/18: dicionários multilíngues versionados para violência, linguagem/discriminação, sexualidade, drogas, apostas e horror; ocorrências, frequência, contexto e localização. Gemini contextualiza texto e audiovisual dentro do orçamento. Palavras isoladas não determinam classificação; cobertura insuficiente não implica classificação livre. Reportar sugestão, descritores, divergências e limitações; não é classificação oficial.
+
+A evolução de atividade, cobertura individual e resultados por domínio está definida em [COV-001–010](coverage-evolution.md). Não confundir execução, achado e veredito.
