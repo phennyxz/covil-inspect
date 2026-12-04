@@ -25,7 +25,9 @@ export function coverageInventory(files:ReadonlyMap<string,Buffer>,expectedSha25
   const validated=validateSdp(new Map(files));
   if(hash(validated.inventoryBytes)!==expectedSha256)throw new Error('Coverage inventory identity mismatch');
   const entries=(strictJson(validated.inventoryBytes) as {files:{path:string;sha256:string}[]}).files;
-  return new Map(entries.map(entry=>[entry.path,entry.sha256]));
+  const inventory=new Map(entries.map(entry=>[entry.path,entry.sha256]));
+  for(const path of ['integrity.json','signature.json']){const bytes=files.get(path);if(bytes)inventory.set(path,hash(bytes));}
+  return inventory;
 }
 
 /** Builds observations without promoting aggregate counts or native matches to security conclusions. */
@@ -39,7 +41,7 @@ export class CoverageMatrix {
   append(input:MatrixInvocation):CoverageMatrixLedger{
     const r=input.result;
     if(r.inputSha256!==this.objectSha256||this.invocationIds.has(input.invocationId))throw new Error('Coverage invocation identity mismatch');
-    if(new Set(input.scope).size!==input.scope.length||input.scope.some(path=>!this.inventory.has(path)&&path!=='integrity.json'&&path!=='signature.json'))throw new Error('Coverage scope mismatch');
+    if(new Set(input.scope).size!==input.scope.length||input.scope.some(path=>!this.inventory.has(path)))throw new Error('Coverage scope mismatch');
     if(input.kind==='complementary'&&input.scope.length>12)throw new Error('Coverage complementary scope limit');
     const verify=(ref:EvidenceReference)=>{try{this.evidence.get(ref);return true;}catch{return false;}};
     if(!verify(input.activityEvidence)||r.evidence.some(ref=>!verify(ref)))throw new Error('Coverage evidence unavailable');
