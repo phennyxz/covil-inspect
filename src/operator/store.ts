@@ -332,6 +332,22 @@ export class OperatorStore {
 
 type ExistingLockState = 'active' | 'initializing' | 'stale' | 'invalid';
 
+/** Raw hexadecimal is explicitly public key material, never a fingerprint. */
+export function normalizeEd25519PublicKey(value: string): string {
+  const input = value.trim();
+  if (!input) return '';
+  if (/-----BEGIN [^-]*PRIVATE KEY-----/.test(input)) throw new Error('private_key_not_allowed');
+  let raw: Buffer | undefined;
+  if (/^[0-9a-fA-F]{64}$/.test(input)) raw = Buffer.from(input, 'hex');
+  else if (/^[A-Za-z0-9_-]{43}$/.test(input)) {
+    raw = Buffer.from(input, 'base64url');
+    if (raw.toString('base64url') !== input) throw new Error('public_key_invalid');
+  }
+  if (raw) return createPublicKey({key: Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),raw]), format:'der',type:'spki'}).export({format:'pem',type:'spki'}).toString();
+  validateEd25519PublicKeyPem(input);
+  return createPublicKey(input).export({format:'pem',type:'spki'}).toString();
+}
+
 export function validateEd25519PublicKeyPem(pem: string): void {
   if (!pem) return;
   if (/-----BEGIN [^-]*PRIVATE KEY-----/.test(pem)) throw new Error('private_key_not_allowed');
