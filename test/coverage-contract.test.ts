@@ -79,7 +79,7 @@ test('fragment roundtrip preserves ledger and rejects tampered references',()=>{
 });
 test('fragment quota is shared across writers',()=>{
   const store=new EvidenceStore(),l=storedFixture(store);
-  for(let i=0;i<32;i++)new CoverageFragmentStore(store).publish(l);
+  for(let i=0;i<8;i++)new CoverageFragmentStore(store).publish(l);
   assert.throws(()=>new CoverageFragmentStore(store).publish(l),/fragment limit/i);
 });
 test('storage exhaustion preserves previous evidence and rejects publication',()=>{
@@ -109,4 +109,14 @@ test('integrity alone cannot establish semantic acceptance',()=>{
   assert.equal(acceptCoverageLedger(l,{...context,verifyApplicability:()=>false}),false);
   assert.equal(acceptCoverageLedger(l,{...context,verifyOperation:()=>false}),false);
   assert.equal(acceptCoverageLedger(l,{...context,verifyObservation:()=>{throw new Error('unavailable');}}),false);
+});
+
+test('semantic partitions contain bounded records without base64',()=>{
+  const store=new EvidenceStore(),writer=new CoverageFragmentStore(store),l=storedFixture(store);
+  const index=writer.publish(l);
+  const parsed=JSON.parse(store.get(index).toString('utf8')) as {fragments:typeof index[]};
+  assert.equal(parsed.fragments.length,4);
+  assert.deepEqual(parsed.fragments.map(ref=>JSON.parse(store.get(ref).toString('utf8')).section),['header','rounds','units:file','observations:scan:file']);
+  assert.ok(parsed.fragments.every(ref=>ref.bytes<=256*1024));
+  assert.deepEqual(writer.read(index),l);
 });
