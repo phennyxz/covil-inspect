@@ -2,6 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deriveCoverageSummary, validateCoverageLedger } from '../src/deterministic/coverage-contract.js';
 
+import { EvidenceStore } from '../src/deterministic/evidence-store.js';
+import { CoverageFragmentStore } from '../src/deterministic/coverage-fragments.js';
+
 const hash='a'.repeat(64), time='2026-12-04T00:00:00.000Z';
 const evidence={sha256:hash,bytes:1,mediaType:'text/plain',private:true as const};
 function fixture() {
@@ -55,4 +58,36 @@ test('reject malformed evidence, verifier exception and foreign inventory path',
   const l=fixture();assert.equal(validateCoverageLedger(l,()=>{throw new Error('integrity');}),false);
   l.observations[0]!.evidenceRefs=[{...evidence,sha256:'invalid'}];assert.equal(validateCoverageLedger(l,verify),false);
   const other=fixture();other.units[0]!.inventoryRefs[0]!.path='../outside';assert.equal(validateCoverageLedger(other,verify),false);
+});
+
+function storedFixture(store:EvidenceStore){
+  const l=fixture(),ref=store.put(Buffer.from('native evidence'),'text/plain');
+  l.rounds[0]!.invocations[0]!.evidenceRefs=[ref];
+  l.rounds[0]!.invocations[0]!.operations[0]!.evidenceRefs=[ref];
+  l.observations[0]!.evidenceRefs=[ref];
+  l.summary=deriveCoverageSummary(l);return l;
+}
+test('fragment roundtrip preserves ledger and rejects tampered references',()=>{
+  const store=new EvidenceStore(),writer=new CoverageFragmentStore(store),l=storedFixture(store);
+  const index=writer.publish(l);
+  assert.deepEqual(writer.read(index),l);
+  assert.throws(()=>writer.read({...index,bytes:index.bytes+1}),/integrity/i);
+  const parsed=JSON.parse(store.get(index).toString('utf8')) as {fragments:typeof index[]};
+  parsed.fragments.push(parsed.fragments[0]!);
+  const forged=store.put(Buffer.from(JSON.stringify(parsed)),'application/json');
+  assert.throws(()=>writer.read(forged),/fragment/i);
+});
+test('fragment quota is shared across writers',()=>{
+  const store=new EvidenceStore(),l=storedFixture(store);
+  for(let i=0;i<32;i++)new CoverageFragmentStore(store).publish(l);
+  assert.throws(()=>new CoverageFragmentStore(store).publish(l),/fragment limit/i);
+});
+test('storage exhaustion preserves previous evidence and rejects publication',()=>{
+  const store=new EvidenceStore(128),l=storedFixture(store);
+  const ref=l.observations[0]!.evidenceRefs[0]!;
+  assert.throws(()=>new CoverageFragmentStore(store).publish(l),/Evidence limit/);
+  assert.equal(store.get(ref).toString(),'native evidence');
+});
+test('missing native evidence prevents publication',()=>{
+  assert.throws(()=>new CoverageFragmentStore(new EvidenceStore()).publish(fixture()),/Invalid coverage ledger/);
 });
