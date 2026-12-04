@@ -80,8 +80,8 @@ export async function runScan(request: ScanRequest, signal?: AbortSignal, budget
   if(operationId&&activity){
     const record=activity.snapshot().find(item=>item.operationId===operationId)!;
     const launched=record.launcherStartedAt!==null;
-    const success=outcome.failure===undefined&&outcome.code===0;
-    const reason=outcome.failure??outcome.diagnostic??null;
+    const success=outcome.failure===undefined&&(outcome.code===0||(outcome.code===1&&request.kind!=='yara'&&!/^(?:bwrap|prlimit):/m.test(outcome.stderr.toString('utf8'))));
+    const reason=success?null:outcome.failure??outcome.diagnostic??null;
     const code=outcome.code;
     if(launched&&success)activity.start(operationId);
     activity.finish(operationId,success&&launched?'completed':!launched?'refused':reason==='cancelled'||reason==='timeout'||reason==='aggregate_timeout'||reason==='output_limit'?'interrupted':'failed',launched?code:null,reason);
