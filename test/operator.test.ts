@@ -106,8 +106,8 @@ test('public Ed25519 PEM settings accept conventional newlines, persist/reload, 
     const settings = { ...(await f.store.getSettings()), issuerId:'subject:test-public-key', issuerPublicKeyPem:multilinePem, offlineTrustedPublicKeyPem:multilinePem };
     const save = await fetch(`${f.app.url}/api/settings`, { method:'POST', headers:{ 'content-type':'application/json', origin:f.app.url, 'x-covil-csrf':csrf }, body:JSON.stringify(settings) });
     assert.equal(save.status,200);
-    assert.equal((await f.store.getSettings()).issuerPublicKeyPem,multilinePem);
-    const restored = new OperatorStore(f.store.paths); assert.equal((await restored.getSettings()).offlineTrustedPublicKeyPem,multilinePem);
+    assert.equal((await f.store.getSettings()).issuerPublicKeyPem,keyObject);
+    const restored = new OperatorStore(f.store.paths); assert.equal((await restored.getSettings()).offlineTrustedPublicKeyPem,keyObject);
     const serialized = await readFile(f.store.paths.settings,'utf8'); assert.doesNotMatch(serialized,/PRIVATE KEY/);
     const privatePem = signingPrivateKey.export({ type:'pkcs8', format:'pem' }).toString();
     const rejectedPrivate = await fetch(`${f.app.url}/api/settings`, { method:'POST', headers:{ 'content-type':'application/json', origin:f.app.url, 'x-covil-csrf':csrf }, body:JSON.stringify({ ...settings, issuerPublicKeyPem:privatePem }) });
@@ -118,7 +118,7 @@ test('public Ed25519 PEM settings accept conventional newlines, persist/reload, 
       const response: Response = await fetch(`${f.app.url}/api/settings`, { method:'POST', headers:{ 'content-type':'application/json', origin:f.app.url, 'x-covil-csrf':csrf }, body:JSON.stringify({ ...settings, issuerPublicKeyPem:invalid }) });
       assert.equal(response.status,400);
     }
-    assert.equal((await f.store.getSettings()).issuerPublicKeyPem,multilinePem);
+    assert.equal((await f.store.getSettings()).issuerPublicKeyPem,keyObject);
   } finally { await f.app.close(); await rm(f.home,{recursive:true,force:true}); }
 });
 
