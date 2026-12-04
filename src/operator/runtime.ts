@@ -101,7 +101,7 @@ export class OperatorRuntime {
     const configuration = buildGeminiConfiguration(settings, false);
     const provider = new VertexGeminiProvider(configuration);
     try {
-      const tokens = await provider.countTokens([{role:'user',parts:[{text:'COVIL connectivity test. No package data.'}]}], false, AbortSignal.timeout(configuration.requestTimeoutMs));
+      const tokens = await provider.countTokens([{role:'user',parts:[{text:'COVIL connectivity test. No package data.'}]}], false, AbortSignal.timeout(provider.configuration.requestTimeoutMs));
       return {status:'verified', model:configuration.model, tokens, generationCalls:0};
     } catch (error) {
       const status = (error as {status?: unknown})?.status;
