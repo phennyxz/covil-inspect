@@ -27,8 +27,8 @@ export class CoverageFragmentStore {
     const add=(section:string,value:unknown)=>{const list=groups.get(section)??[];list.push(value);groups.set(section,list);};
     add('header',header);
     for(const round of rounds)add('rounds',round);
-    for(const unit of units)add('units:'+String(unit.kind),unit);
-    for(const observation of observations)add('observations:'+String(observation.invocationId)+':'+String(kinds.get(observation.unitId)),observation);
+    for(const [position,unit] of units.entries())add('units:'+String(unit.kind),{position,value:unit});
+    for(const [position,observation] of observations.entries())add('observations:'+String(observation.invocationId)+':'+String(kinds.get(observation.unitId)),{position,value:observation});
     for(const [section,records] of groups){
       let batch:unknown[]=[];
       const flush=()=>{if(batch.length){pending.push(encode({ordinal:pending.length,section,records:batch}));batch=[];}};
@@ -62,19 +62,25 @@ export class CoverageFragmentStore {
     }
     const headers=sections.filter(f=>f.section==='header').flatMap(f=>f.records);
     if(headers.length!==1||!record(headers[0]))throw new Error('Invalid coverage header');
-    const rounds:unknown[]=[],units:unknown[]=[],observations:unknown[]=[];
+    const rounds:unknown[]=[],unitRecords:unknown[]=[],observationRecords:unknown[]=[];
+    const unpack=(items:unknown[]):Record<string,unknown>[]=>{
+      const ordered:Record<string,unknown>[]=[];const seen=new Set<number>();
+      for(const item of items){if(!record(item)||!exact(item,['position','value'])||typeof item.position!=='number'||!Number.isSafeInteger(item.position)||item.position<0||item.position>=items.length||seen.has(item.position)||!record(item.value))throw new Error('Invalid coverage record position');seen.add(item.position);ordered[item.position]=item.value;}
+      return ordered;
+    };
     for(const f of sections){
       if(f.section==='header')continue;
       if(f.section==='rounds')rounds.push(...f.records);
       else if(/^units:(file|dependency|library)$/.test(f.section)){
-        if(f.records.some(r=>!record(r)||f.section!=='units:'+String(r.kind)))throw new Error('Invalid coverage unit section');
-        units.push(...f.records);
-      }else if(f.section.startsWith('observations:'))observations.push(...f.records);
+        if(f.records.some(r=>!record(r)||!record(r.value)||f.section!=='units:'+String(r.value.kind)))throw new Error('Invalid coverage unit section');
+        unitRecords.push(...f.records);
+      }else if(f.section.startsWith('observations:'))observationRecords.push(...f.records);
       else throw new Error('Invalid coverage section');
     }
-    const kinds=new Map(units.filter(record).map(u=>[u.unitId,u.kind]));
+    const units=unpack(unitRecords),observations=unpack(observationRecords);
+    const kinds=new Map(units.map(u=>[u.unitId,u.kind]));
     for(const f of sections.filter(f=>f.section.startsWith('observations:'))){
-      if(f.records.some(r=>!record(r)||f.section!=='observations:'+String(r.invocationId)+':'+String(kinds.get(r.unitId))))throw new Error('Invalid coverage observation section');
+      if(f.records.some(r=>!record(r)||!record(r.value)||f.section!=='observations:'+String(r.value.invocationId)+':'+String(kinds.get(r.value.unitId))))throw new Error('Invalid coverage observation section');
     }
     const ledger:unknown={...headers[0],rounds,units,observations};
     if(!validateCoverageLedger(ledger,r=>!seen.has(r.sha256)&&verified(this.store,r)))throw new Error('Invalid reconstructed coverage ledger');
