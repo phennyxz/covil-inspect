@@ -37,3 +37,28 @@ Os commits 19d8eba e 9ce1053 introduzem observação privada covil.coverage-obse
 | COV-010 | Aceite real | Xubuntu, cadeia completa, casos legítimos e violações controladas |
 
 COV-001–003 estão iniciados, não aceitos; demais etapas pendentes. Investigar Semgrep antes de repetir geração paga. A primeira aprovação positiva é objetivo de validação, não resultado garantido. A política 1.2 permanece fail-closed: cobertura individual e pertinência procedural cognitiva ainda não demonstradas impedem aprovação real.
+
+## Invariantes para implementação e testes
+
+A unidade de atividade é (inspectionId, roundId, inspectorId, invocationId). A unidade de cobertura de arquivo é (inspectionId, inspectorId, inventoryPath, fileSha256). Repetições não multiplicam arquivos únicos. Probes, scans e análises internas têm contadores separados. Uma tentativa que não inicia processo não conta como scan nativo. Registrar interrupções e tentativas recusadas separadamente. Contadores de atividade devem reconciliar estados terminais e pendentes.
+
+A matriz deve incluir todo o inventário relevante, com aplicabilidade explícita e motivo para exclusões. Para cada unidade elegível, registrar submissão, exame comprovado ou desconhecido, resultado, regra e referências. Não aplicável não é PASS. Um arquivo examinado pode permanecer indeterminado. Resultados por arquivo são mutuamente exclusivos na projeção consolidada; achados individuais podem coexistir. Contagens conhecidas devem respeitar examined <= submitted <= eligible; se o domínio não permitir essa relação, registrar unidades distintas. Não usar scopeFiles como denominador de cobertura sem comprovar elegibilidade. Se a quantidade for desconhecida, usar null e expor o número de unidades sem comprovação separadamente.
+
+Uma reexecução preserva a observação anterior. Divergência não apaga DENY; resolução exige evidência e justificativa explícitas. Mudança de objeto, regra ou configuração impede mesclar observações como se fossem equivalentes. Falha de evidência, caminho estranho ao inventário, duplicação, hash divergente, truncamento ou resultado contraditório impede considerar cobertura comprovada. O ledger é dado não confiável até validação independente.
+
+## Matriz de compatibilidade
+
+| Contrato vigente | Mudança planejada | Gate |
+|---|---|---|
+| HOM-002: recibo e inventário validado | Fonte de identidade da matriz | Revalidar bytes e inventário, sem alterar admissão |
+| InspectorResult / inspector-result-0.1.json | Novo contrato de cobertura e atividade | Schema fechado, validação semântica e leitor legado explícito |
+| HOM-004 1.7 | Consumir referências de cobertura | Não enviar ledger privado bruto; manter orçamento e autorização |
+| HOM-005 opinion/1.1, política 1.2 | Nova projeção e eventual política revisada | Não mudar semântica/hash vigente; aprovação explícita de novas regras |
+| HOM-006 perfil org.covil.inspect/0.1 | Compatibilidade de emissão e verificação | Laudos antigos continuam verificáveis sem reinterpretar veredito |
+| HOM-007 | UI/CLI e armazenamento | Mesma fonte de resultados, migração testada, ausência exibida como desconhecida |
+
+## Aceite documental e operacional
+
+Antes de implementar cada COV, identificar arquivos de contrato, consumidores, fixtures e migrações afetados. Testes devem cobrir zero real, desconhecido, não aplicável, execução não iniciada, falha parcial, duplicação, evidência adulterada, conflito entre rodadas e limites. Para cada scanner real, testar controle benigno, controle positivo sintético e falha induzida em ambiente isolado; registrar versão, regras, base, comandos, duração e resultados esperados/observados. Testes simulados não substituem os reais.
+
+A conclusão documental não significa conclusão de código. A revisão final exige conferir links, terminologia, schemas vigentes, política e manual contra a mesma revisão do repositório. Pendências devem ser explícitas; não declarar homologação positiva até evidência operacional suficiente. Nenhuma mudança de política, schema executável ou código é autorizada por este documento isoladamente.
