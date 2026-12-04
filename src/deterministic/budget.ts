@@ -1,7 +1,9 @@
+import { ActivityRecorder } from './activity.js';
 import { performance } from 'node:perf_hooks';
 
 /** Aggregate per-round bounds shared by database reads, version probes and scanner processes. */
 export class InspectionBudget {
+  readonly activity = new ActivityRecorder();
   readonly startedAt = performance.now();
   readonly deadlineSignal: AbortSignal;
   private configBytes = 0;
