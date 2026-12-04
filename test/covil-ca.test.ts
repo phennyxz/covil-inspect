@@ -9,7 +9,7 @@ function dto(state: string) { const at = '2026-01-01T00:00:00.000Z'; const histo
 
 test('resolves CA states and preserves the requested key identifier', async () => {
   for (const state of ['active', 'suspended', 'revoked']) {
-    const request: typeof fetch = async url => { assert.match(String(url), /\/v1\/keys\/ed25519-sha256/); return Response.json(dto(state)); };
+    const request: typeof fetch = async url => { assert.equal(String(url), `https://ca.example/v1/keys/${id}`); return Response.json(dto(state)); };
     const result = await new CovilCa(new URL('https://ca.example'), 100, 2, request).lookup(id);
     assert.equal(result.status, 'found');
     if (result.status === 'found') assert.equal(result.state, state);
@@ -27,7 +27,7 @@ test('handles unknown keys, inconsistent answers and bounded retries', async () 
   const wrong = dto('active');
   wrong.key.publicKey = Buffer.alloc(32, 1).toString('base64url');
   assert.equal((await new CovilCa(new URL('https://ca.example'), 100, 2, async () => Response.json(wrong)).lookup(id)).status, 'unavailable');
-  const prefixed: typeof fetch = async url => { assert.match(String(url), /\/proxy\/v1\/keys\//); return Response.json(dto('active')); };
+  const prefixed: typeof fetch = async url => { assert.equal(String(url), `https://ca.example/proxy/v1/keys/${id}`); return Response.json(dto('active')); };
   assert.equal((await new CovilCa(new URL('https://ca.example/proxy'), 100, 2, prefixed).lookup(id)).status, 'found');
 });
 
