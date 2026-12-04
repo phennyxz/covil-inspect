@@ -43,6 +43,9 @@ export function versionProbeArgv(id: ExternalInspector, limits: ProcessResourceL
 
 /** Only fixed local version probes are supported; this is not a scanner executor. */
 export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, budget?: InspectionBudget, options: { semgrepCliDiagnostic?: boolean } = {}): Promise<ProbeResult> {
+  const activity=budget?.activity;
+  const operationId=activity?.request('probe',id);
+  const outcome=await (async (): Promise<ProbeResult> => {
   if (process.platform !== 'linux' || !Object.hasOwn(executables, id)) return { status: 'failed', reason: 'unavailable' };
   const resourceResult = processResourceLimits(id, 'probe');
   if (!resourceResult.valid) return { status: 'failed', reason: 'invalid_resource_config' };
@@ -54,6 +57,7 @@ export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, 
   const args = versionProbeArgv(id, limits, process.cwd(), options.semgrepCliDiagnostic === true);
   return new Promise(resolve => {
     const child = spawn('/usr/bin/prlimit', args, { shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: '/usr/bin', LANG: 'C.UTF-8' } });
+    child.once('spawn',()=>{if(operationId)activity?.launcherStarted(operationId);});
     let done = false, reason: 'timeout' | 'cancelled' | 'output_limit' | undefined, size = 0;
     const chunks: Buffer[] = [];
     const stop = (why: typeof reason) => {
@@ -81,4 +85,15 @@ export async function probeVersion(id: ExternalInspector, signal?: AbortSignal, 
     });
     if (activeSignal?.aborted) abort();
   });
+  })().catch((error:unknown)=>{if(operationId)activity?.finish(operationId,'failed',null,'executor_exception');throw error;});
+  if(operationId&&activity){
+    const record=activity.snapshot().find(item=>item.operationId===operationId)!;
+    const launched=record.launcherStartedAt!==null;
+    const success=outcome.status==='completed';
+    const reason=outcome.status==='failed'?outcome.reason:null;
+    const code=outcome.status==='failed'?outcome.exitCode??null:0;
+    if(launched&&success)activity.start(operationId);
+    activity.finish(operationId,success&&launched?'completed':!launched?'refused':reason==='cancelled'||reason==='timeout'||reason==='aggregate_timeout'||reason==='output_limit'?'interrupted':'failed',launched?code:null,reason);
+  }
+  return outcome;
 }
