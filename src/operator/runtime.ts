@@ -189,7 +189,7 @@ export class OperatorRuntime {
       } }));
     const round = pipeline.deterministicRound;
     if (round) {
-      for (const result of round.results) for (const reference of result.evidence) await this.store.saveEvidence(input.id, reference, round.evidenceStore.get(reference));
+      for (const reference of round.evidenceStore.listReferences()) await this.store.saveEvidence(input.id, reference, round.evidenceStore.get(reference));
     }
     const opinion = pipeline.opinion;
     const privateSource: StoredProvenance = { ingestion, deterministicRound: snapshotRound(round), ...(pipeline.contextualAnalysis ? { contextualAnalysis: pipeline.contextualAnalysis } : {}),
