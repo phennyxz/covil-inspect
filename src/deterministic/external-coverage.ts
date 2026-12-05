@@ -28,7 +28,7 @@ export function extractNativeCoverage(id:InspectorId,bytes:Buffer,scope:Readonly
   try{
     if(id==='gitleaks'){
       const data=strictJson(bytes);
-      if(!Array.isArray(data))throw new Error('invalid_sanitized_findings');
+      if(!Array.isArray(data)||data.length>1024)throw new Error('invalid_sanitized_findings');
       for(const raw of data){const entry=object(raw),p=path(object(entry?.location)?.path,scope);if(!p||entry?.kind!=='secret-indicator'||entry.value!=='secret detected')throw new Error('invalid_sanitized_findings');reported.add(p);files.push({path:p,state:'match'});}
       result.files=files;
       result.reportedFiles=[...reported];result.limitations.push('gitleaks_filters_and_rule_execution_not_verified');return result;
@@ -42,12 +42,14 @@ export function extractNativeCoverage(id:InspectorId,bytes:Buffer,scope:Readonly
         if(!p)throw new Error('native_path_invalid');
         if(id==='clamav'&&reported.has(p))throw new Error('duplicate_native_path');
         reported.add(p);
-        const rule=token(id==='clamav'?match[3]:match[1]);if(rule)rules.add(rule);
+        const rule=token(id==='clamav'?match[3]:match[1]);if((id==='yara'||match[3])&&!rule)throw new Error('invalid_native_rule');if(rule)rules.add(rule);
         files.push({path:p,state:rule?'match':'ok',...(rule?{rule}:{})});
       }
     }else{
       const data=strictJson(bytes),root=object(data);
       if(id==='osv-scanner'&&!Array.isArray(root?.results)||id==='retirejs'&&!Array.isArray(data)&&!Array.isArray(root?.data)||id==='semgrep'&&!Array.isArray(root?.results))throw new Error('invalid_native_report');
+      if(root?.errors!==undefined&&!Array.isArray(root.errors))throw new Error('invalid_native_errors');
+      if(array(root?.errors).length)result.limitations.push('native_analysis_errors_reported');
       if(id==='osv-scanner'){
         for(const raw of array(root?.results)){
           const entry=object(raw),p=path(object(entry?.source)?.path,scope);
@@ -58,7 +60,10 @@ export function extractNativeCoverage(id:InspectorId,bytes:Buffer,scope:Readonly
             const pkg=object(item),identity=object(pkg?.package);
             const name=token(identity?.name),version=token(identity?.version),ecosystem=token(identity?.ecosystem);
             if(!name||!version||!ecosystem){result.limitations.push('dependency_identity_not_reported');continue;}
-            add({kind:'dependency',path:p,name,version,ecosystem,vulnerabilities:array(pkg?.vulnerabilities).map(v=>token(object(v)?.id)).filter((v):v is string=>!!v)});
+            if(pkg?.vulnerabilities!==undefined&&!Array.isArray(pkg.vulnerabilities))throw new Error('invalid_vulnerability_list');
+            const vulnerabilities=array(pkg?.vulnerabilities).map(v=>token(object(v)?.id));
+            if(vulnerabilities.some(v=>!v))throw new Error('invalid_vulnerability_id');
+            add({kind:'dependency',path:p,name,version,ecosystem,vulnerabilities:vulnerabilities as string[]});
           }
         }
       }else if(id==='retirejs'){
@@ -70,7 +75,15 @@ export function extractNativeCoverage(id:InspectorId,bytes:Buffer,scope:Readonly
           for(const item of entry.results){
             const lib=object(item),name=token(lib?.component),version=token(lib?.version);
             if(!name||!version){result.limitations.push('library_identity_not_reported');continue;}
-            const vulnerabilities=array(lib?.vulnerabilities).flatMap(v=>array(object(object(v)?.identifiers)?.CVE)).map(tokenValue=>token(tokenValue)).filter((v):v is string=>!!v);
+            if(!Array.isArray(lib?.vulnerabilities))throw new Error('invalid_vulnerability_list');
+            const vulnerabilities:string[]=[];
+            for(const raw of lib.vulnerabilities){
+              const vulnerability=object(raw),ids=object(vulnerability?.identifiers);
+              if(!vulnerability||vulnerability.identifiers!==undefined&&!ids)throw new Error('invalid_library_vulnerability');
+              if(ids?.CVE!==undefined){if(!Array.isArray(ids.CVE)||!ids.CVE.every(v=>typeof v==='string'&&/^CVE-[0-9]{4}-[0-9]{4,}$/.test(v)))throw new Error('invalid_cve');vulnerabilities.push(...ids.CVE as string[]);}
+              if(ids?.retid!==undefined){const retid=token(String(ids.retid));if(!retid||!/^\d+$/.test(retid))throw new Error('invalid_retid');vulnerabilities.push('retid:'+retid);}
+              if(!ids?.CVE&&!ids?.retid)result.limitations.push('library_vulnerability_identifier_unavailable');
+            }
             add({kind:'library',path:p,name,version,ecosystem:'javascript',vulnerabilities});
           }
         }
