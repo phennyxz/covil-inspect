@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-apply=0
+apply=1
 assisted=0
-case "$#" in
-  0) ;;
-  1) case "$1" in --apply) apply=1 ;; --assist) assisted=1 ;; --help|-h) printf '%s\n' 'Uso: bash scripts/setup-local.sh [--apply|--assist]'; exit 0 ;; *) exit 2 ;; esac ;;
-  *) exit 2 ;;
-esac
+keep_old=0
+for arg in "$@"; do
+  case "$arg" in
+    --apply) ;;
+    --plan) apply=0 ;;
+    --assist) assisted=1 ;;
+    --keep-old) keep_old=1 ;;
+    --help|-h) printf '%s\n' 'Uso: bash scripts/setup-local.sh [--plan|--assist] [--keep-old]'; exit 0 ;;
+    *) printf 'Opção inválida: %s\n' "$arg" >&2; exit 2 ;;
+  esac
+done
+if (( assisted && ! apply )); then printf '%s\n' '--plan e --assist são incompatíveis.' >&2; exit 2; fi
 ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$ROOT_DIR"
 tools=(clamav yara osv-scanner gitleaks retirejs semgrep)
@@ -20,7 +27,7 @@ fi
 if (( ! apply )); then
   printf '%s\n' 'Plano: npm ci e build; instalar seis inspetores; preparar bases; instalar aplicativo; diagnosticar.'
   printf '%s\n' 'Requer Node >=22.13, npm, Python 3.12 para Semgrep x86_64, acesso às origens oficiais e sudo autorizado para ferramentas do sistema.'
-  printf '%s\n' 'Sem --apply não executa downloads, instalações ou alterações. Nenhuma chamada IA/CA.'
+  printf '%s\n' '--plan não executa downloads, instalações ou alterações. Nenhuma chamada IA/CA.'
   exit 0
 fi
 if [[ $(id -u) -eq 0 ]]; then
@@ -28,7 +35,7 @@ if [[ $(id -u) -eq 0 ]]; then
   exit 2
 fi
 printf '%s\n' '[1/5] Dependências npm e build'
-npm ci
+npm ci --ignore-scripts
 npm run build
 printf '%s\n' '[2/5] Inspetores'
 failed=0
@@ -47,7 +54,9 @@ if (( failed )); then
   exit 1
 fi
 printf '%s\n' '[4/5] Aplicativo'
-bash scripts/install-desktop.sh --apply
+desktop_args=()
+if (( keep_old )); then desktop_args+=(--keep-old); fi
+bash scripts/install-desktop.sh "${desktop_args[@]}"
 printf '%s\n' '[5/5] Diagnóstico'
 "$HOME/.local/bin/covil-inspect" diagnose
 printf '%s\n' 'Instalação concluída; diagnóstico não substitui inspeção real de homologação.'
