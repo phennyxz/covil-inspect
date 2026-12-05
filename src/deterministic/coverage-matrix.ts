@@ -3,6 +3,7 @@ import { deriveCoverageSummary, validateCoverageLedger } from './coverage-contra
 import type { ActivityRecord } from './activity.js';
 import type { EvidenceReference, InspectorResult } from './contracts.js';
 import { EvidenceStore } from './evidence-store.js';
+import { extractNativeCoverage } from './external-coverage.js';
 import { strictJson, validateSdp } from '../sdp.js';
 
 const hash=(bytes:Uint8Array|string)=>createHash('sha256').update(bytes).digest('hex');
@@ -55,6 +56,20 @@ export class CoverageMatrix {
       rounds:[],units:[...this.inventory].map(([path,sha256])=>({unitId:hash(JSON.stringify([path,sha256])),kind:'file',inventoryRefs:[{path,sha256}],applicability:'unknown',reason:'inspector_applicability_not_verified'})),
       observations:[],summary:null,limitations:['individual_coverage_not_verified',...(r.inspector==='osv-scanner'||r.inspector==='retirejs'?['domain_unit_inventory_not_verified']:[])]};
     const scope=new Set(input.scope);
+    // The adapters retain native stdout as their first reference, except Gitleaks,
+    // whose first reference is exclusively the sanitized normalized findings.
+    const native=r.status==='partial'&&r.evidence[0]&&r.inspector!=='covil-ast'&&r.inspector!=='text'&&r.inspector!=='gitleaks'?r.evidence[0]:undefined;
+    const details=native?extractNativeCoverage(r.inspector,this.evidence.get(native),scope):undefined;
+    let detailsRef:EvidenceReference|undefined;
+    if(details){
+      detailsRef=this.evidence.put(Buffer.from(JSON.stringify({schemaVersion:'covil.native-coverage/0.1',inspectorId:r.inspector,invocationId:input.invocationId,objectSha256:this.objectSha256,source:native,...details})),'application/json');
+      for(const domain of details.units){
+        const sha256=this.inventory.get(domain.path);
+        if(!sha256)throw new Error('Domain unit outside inventory');
+        const unitId=hash(JSON.stringify([domain.kind,domain.path,sha256,domain.ecosystem,domain.name,domain.version]));
+        if(!ledger.units.some(u=>u.unitId===unitId))ledger.units.push({unitId,kind:domain.kind,inventoryRefs:[{path:domain.path,sha256}],applicability:'eligible',reason:JSON.stringify([domain.ecosystem,domain.name,domain.version])});
+      }
+    }
     const units=ledger.units.filter(u=>scope.has(u.inventoryRefs[0]!.path));
     const operations=input.operations.map(op=>{
       if(op.inspectorId!==r.inspector)throw new Error('Coverage operation inspector mismatch');
@@ -64,10 +79,13 @@ export class CoverageMatrix {
     let round=ledger.rounds.find(item=>item.roundId===input.roundId);
     if(round&&round.kind!==input.kind)throw new Error('Coverage round identity mismatch');
     if(!round){round={roundId:input.roundId,kind:input.kind,requestedAt:input.startedAt,state:'partial',invocations:[]};ledger.rounds.push(round);}
-    const invocation={invocationId:input.invocationId,startedAt:input.startedAt,endedAt:input.endedAt,state:r.status,scopeUnitIds:units.map(u=>u.unitId),operations,evidenceRefs:r.evidence,limitations:r.limitations};
+    const invocation={invocationId:input.invocationId,startedAt:input.startedAt,endedAt:input.endedAt,state:r.status,scopeUnitIds:units.map(u=>u.unitId),operations,evidenceRefs:[...r.evidence,...(detailsRef?[detailsRef]:[])],limitations:[...new Set([...r.limitations,...(details?.limitations??[])])]};
     round.invocations.push(invocation);
     for(const unit of units){
-      ledger.observations.push({invocationId:input.invocationId,unitId:unit.unitId,submitted:'unknown',examination:'unknown',outcome:'undetermined',findingRefs:[],evidenceRefs:[],limitations:['individual_coverage_not_verified']});
+      const path=unit.inventoryRefs[0]!.path;
+      const findings=unit.kind==='file'&&r.status==='partial'?r.findings.filter(f=>f.location.path===path):[];
+      const findingRefs=[...new Set(findings.map(f=>hash(JSON.stringify([r.inspector,f.kind,f.value,f.location.path,f.location.line??null,f.location.column??null]))))];
+      ledger.observations.push({invocationId:input.invocationId,unitId:unit.unitId,submitted:'unknown',examination:'unknown',outcome:'undetermined',findingRefs,evidenceRefs:[...(findingRefs.length&&r.evidence[0]?[r.evidence[0]]:[]),...(detailsRef?[detailsRef]:[])],limitations:['individual_coverage_not_verified']});
     }
     ledger.summary=deriveCoverageSummary(ledger);
     if(!validateCoverageLedger(ledger,verify))throw new Error('Invalid coverage matrix');
