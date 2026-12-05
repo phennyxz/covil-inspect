@@ -35,5 +35,8 @@
     "retire": "6.1.2",
     "typescript": "6.0.3",
     "yauzl": "3.4.0"
+  },
+  "overrides": {
+    "minimatch": "11.0.10"
   }
 }
