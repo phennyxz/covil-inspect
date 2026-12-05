@@ -56,7 +56,7 @@ async function run(id,mode,spec){
       if(id==='semgrep')opts.externalTools.semgrep.rulesFile=missing;
       if(id==='gitleaks'){
         const { InspectionBudget }=await import('../dist/src/deterministic/budget.js');
-        opts.budget=new InspectionBudget({processes:1});
+        opts.budget=new InspectionBudget({wallMs:600_000,configReadBytes:2*1024*1024*1024,processes:1,configEntries:20_000});
         opts.budget.claimProcess();
       }
     }
@@ -68,6 +68,10 @@ async function run(id,mode,spec){
       const data=round.evidenceStore.get(ref);
       assert.equal(createHash('sha256').update(data).digest('hex'),ref.sha256,'evidence_hash');
       if(id==='gitleaks')for(let i=0;i<=CONTROL_009_TOKEN.length-8;i++)assert.ok(!data.includes(Buffer.from(CONTROL_009_TOKEN.slice(i,i+8))),'secret_redaction');
+    }
+    if(id==='retirejs'&&result.status==='failed'&&result.limitations.includes('invalid_tool_output')&&result.evidence[0]){
+      // Report only the shape of the synthetic fixture's native JSON, never arbitrary content.
+      try{const raw=JSON.parse(round.evidenceStore.get(result.evidence[0]).toString('utf8'));const entries=Array.isArray(raw)?raw:raw?.data;diagnostic.nativeShape={root:Array.isArray(raw)?'array':typeof raw,errors:Array.isArray(raw?.errors)?raw.errors.length:null,messages:Array.isArray(raw?.messages)?raw.messages.length:null,entries:Array.isArray(entries)?entries.slice(0,8).map(entry=>({results:Array.isArray(entry?.results)?entry.results.slice(0,8).map(item=>({component:typeof item?.component,version:typeof item?.version,detection:typeof item?.detection,vulnerabilities:item?.vulnerabilities===undefined?'absent':Array.isArray(item.vulnerabilities)?'array':typeof item.vulnerabilities})):typeof entry?.results})):null};}catch{diagnostic.nativeShape='invalid_json';}
     }
     const index=result.evidence.at(-1);
     const ledger=new CoverageFragmentStore(round.evidenceStore).read(index);
