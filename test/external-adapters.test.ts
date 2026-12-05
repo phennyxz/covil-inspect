@@ -176,3 +176,10 @@ test('Semgrep verbose execution uses single job and local rules only',()=>{
   for(const flag of ['--jobs=1','--verbose','--metrics=off','--disable-version-check','--config=/rules/semgrep.yml'])assert.ok(args.includes(flag));
   assert.equal(args.at(-1),'/input');
 });
+
+test('Retire 6.1.2 verbose clean component may omit vulnerabilities, but malformed values are rejected',()=>{
+  const component={component:'jquery',version:'3.7.1',detection:'filename'};
+  const report=(item:unknown)=>json({version:'6.1.2',data:[{file:'/input/assets/cow (1).js',results:[item]}],errors:[],messages:[]});
+  assert.deepEqual(parseRetireOutput(report(component),paths),{valid:true,findings:[]});
+  for(const vulnerabilities of [null,{},'invalid'])assert.equal(parseRetireOutput(report({...component,vulnerabilities}),paths).valid,false);
+});
