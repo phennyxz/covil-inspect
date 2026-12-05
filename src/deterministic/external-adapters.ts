@@ -202,14 +202,15 @@ export function parseRetireOutput(bytes: Buffer, paths?: ReadonlySet<string>): P
     if (!file) return { findings, valid: false };
     for (const rawResult of item.results) {
       const result = object(rawResult);
-      if (typeof result?.component !== 'string' || !result.component || typeof result.version !== 'string' || !result.version || typeof result.detection !== 'string' || !result.detection || !Array.isArray(result.vulnerabilities)) return { findings, valid: false };
-      for (const rawVulnerability of result.vulnerabilities) {
+      if (typeof result?.component !== 'string' || !result.component || typeof result.version !== 'string' || !result.version || typeof result.detection !== 'string' || !result.detection || (result.vulnerabilities !== undefined && !Array.isArray(result.vulnerabilities))) return { findings, valid: false };
+      const vulnerabilities = (result.vulnerabilities as unknown[] | undefined) ?? [];
+      for (const rawVulnerability of vulnerabilities) {
         const vulnerability = object(rawVulnerability), identifiers = object(vulnerability?.identifiers);
         if (!vulnerability) return { findings, valid: false };
         if (vulnerability.identifiers !== undefined && !identifiers) return { findings, valid: false };
         if (identifiers?.CVE !== undefined && (!Array.isArray(identifiers.CVE) || !identifiers.CVE.every(id => typeof id === 'string' && /^CVE-[0-9]{4}-[0-9]{4,}$/.test(id)))) return { findings, valid: false };
       }
-      if (result.vulnerabilities.length === 0) continue;
+      if (vulnerabilities.length === 0) continue;
       const normalized = finding('known-vulnerable-javascript-library', `${result.component}@${result.version}`, file, undefined, undefined, paths);
       if (!normalized || findings.length >= 1024) return { findings, valid: false };
       findings.push(normalized);
