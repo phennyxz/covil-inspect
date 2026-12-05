@@ -49,3 +49,24 @@ test('foreign paths, conflicting paths and malformed output fail conservatively'
     assert.ok(result.limitations.includes('native_metadata_unavailable_or_invalid'));
   }
 });
+
+test('native OK and match remain separate and duplicate ClamAV paths invalidate the report',()=>{
+  const valid=extractNativeCoverage('clamav',Buffer.from('/input/game.js: OK\n/input/other.js: Test.Signature FOUND\n'),scope);
+  assert.deepEqual(valid.files,[{path:'game.js',state:'ok'},{path:'other.js',state:'match',rule:'Test.Signature'}]);
+  const duplicate=extractNativeCoverage('clamav',Buffer.from('/input/game.js: OK\n/input/game.js: Test.Signature FOUND\n'),scope);
+  assert.deepEqual(duplicate.files,[]);
+  assert.ok(duplicate.limitations.includes('native_metadata_unavailable_or_invalid'));
+});
+test('domain lists with wrong types or excessive vulnerability counts fail closed',()=>{
+  const source={path:'package-lock.json'};
+  for(const packages of [{},[{package:{name:'example',version:'1',ecosystem:'npm'},vulnerabilities:Array.from({length:1025},(_,i)=>({id:'TEST-'+i}))}]]){
+    const result=extractNativeCoverage('osv-scanner',json({results:[{source,packages}]}),scope);
+    assert.deepEqual(result.units,[]);
+    assert.ok(result.limitations.includes('native_metadata_unavailable_or_invalid'));
+  }
+});
+test('Semgrep retains a path-specific error without pretending complete examination',()=>{
+  const result=extractNativeCoverage('semgrep',json({results:[],paths:{scanned:['game.js'],skipped:[{path:'other.js'}]},errors:[{path:'game.js'}]}),scope);
+  assert.deepEqual(result.files,[{path:'game.js',state:'error'},{path:'game.js',state:'reported'},{path:'other.js',state:'excluded'}]);
+  assert.ok(result.limitations.includes('native_analysis_errors_reported'));
+});
