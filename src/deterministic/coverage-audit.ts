@@ -18,7 +18,8 @@ export function buildCoverageAudit(result: InspectorResult, scope: ReadonlyMap<s
   }
   const files = [...scope].map(([path, bytes]) => ({
     path, sha256: createHash('sha256').update(bytes).digest('hex'),
-    outcome: verified ? result.findings.some(f => f.location.path === path) ? 'deny' : 'pass' : 'undetermined',
+    outcome: 'undetermined',
+    nativeState: verified ? result.findings.some(f => f.location.path === path) ? 'match' : 'ok' : 'unknown',
   }));
   return {
     schemaVersion: 'covil.coverage-observation/0.1',
@@ -26,8 +27,8 @@ export function buildCoverageAudit(result: InspectorResult, scope: ReadonlyMap<s
     configurationSha256: result.configurationSha256, rulesSha256: result.rulesSha256,
     observedAt: result.observedAt,
     activity: { rounds: 1, adapterInvocations: 1, completed: result.status === 'completed' || result.status === 'partial' ? 1 : 0, failed: result.status === 'failed' ? 1 : 0, skipped: result.status === 'skipped' ? 1 : 0, nativeInvocations: null },
-    coverage: { scopeFiles: scope.size, eligible: verified ? scope.size : null, submitted: verified ? scope.size : null, examined: verified ? scope.size : null, skipped: verified ? 0 : null, basis: verified ? 'native-file-output' : 'unknown' },
-    results: { pass: verified ? files.filter(f => f.outcome === 'pass').length : null, deny: verified ? files.filter(f => f.outcome === 'deny').length : null, warning: verified ? 0 : null, undetermined: verified ? 0 : scope.size, findings: result.findings.length },
+    coverage: { scopeFiles: scope.size, eligible: null, submitted: null, examined: null, skipped: null, basis: 'unknown', nativeReportedFiles: verified ? scope.size : null },
+    results: { pass: null, deny: null, warning: null, undetermined: scope.size, findings: result.findings.length },
     exitCode: result.exitCode ?? null,
     limitations: result.limitations,
     evidence: result.evidence,
