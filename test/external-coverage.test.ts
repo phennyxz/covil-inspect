@@ -70,3 +70,11 @@ test('Semgrep retains a path-specific error without pretending complete examinat
   assert.deepEqual(result.files,[{path:'game.js',state:'error'},{path:'game.js',state:'reported'},{path:'other.js',state:'excluded'}]);
   assert.ok(result.limitations.includes('native_analysis_errors_reported'));
 });
+
+test('Retire verbose clean components without vulnerability property retain library identity',()=>{
+  const component={component:'jquery',version:'3.7.1',detection:'filename'};
+  const report=(item:unknown)=>json({data:[{file:'/input/game.js',results:[item]}],errors:[]});
+  const clean=extractNativeCoverage('retirejs',report(component),scope);
+  assert.deepEqual(clean.units,[{kind:'library',path:'game.js',name:'jquery',version:'3.7.1',ecosystem:'javascript',vulnerabilities:[]}]);
+  for(const vulnerabilities of [null,{},'invalid'])assert.ok(extractNativeCoverage('retirejs',report({...component,vulnerabilities}),scope).limitations.includes('native_metadata_unavailable_or_invalid'));
+});
