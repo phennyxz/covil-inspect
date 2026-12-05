@@ -58,7 +58,7 @@ export class CoverageMatrix {
     const scope=new Set(input.scope);
     // The adapters retain native stdout as their first reference, except Gitleaks,
     // whose first reference is exclusively the sanitized normalized findings.
-    const native=r.status==='partial'&&r.evidence[0]&&r.inspector!=='covil-ast'&&r.inspector!=='text'?r.evidence[0]:undefined;
+    const native=(r.status==='partial'||(r.inspector==='semgrep'&&r.status==='failed'&&r.exitCode!==undefined&&r.exitCode!==null))&&r.evidence[0]&&r.inspector!=='covil-ast'&&r.inspector!=='text'?r.evidence[0]:undefined;
     const details=native?extractNativeCoverage(r.inspector,this.evidence.get(native),scope):undefined;
     let detailsRef:EvidenceReference|undefined;
     if(details){
@@ -73,6 +73,8 @@ export class CoverageMatrix {
     // A reported source path does not prove rule execution or complete examination.
     const reported=new Set(details?.reportedFiles??[]);
     const excluded=new Set(details?.excludedFiles??[]);
+    const statesByPath=new Map<string,Set<string>>();
+    for(const file of details?.files??[]){const states=statesByPath.get(file.path)??new Set<string>();states.add(file.state);statesByPath.set(file.path,states);}
     const units=ledger.units.filter(u=>scope.has(u.inventoryRefs[0]!.path));
     const operations=input.operations.map(op=>{
       if(op.inspectorId!==r.inspector)throw new Error('Coverage operation inspector mismatch');
@@ -88,7 +90,8 @@ export class CoverageMatrix {
       const path=unit.inventoryRefs[0]!.path;
       const findings=unit.kind==='file'&&r.status==='partial'?r.findings.filter(f=>f.location.path===path):[];
       const findingRefs=[...new Set(findings.map(f=>hash(JSON.stringify([r.inspector,f.kind,f.value,f.location.path,f.location.line??null,f.location.column??null]))))];
-      ledger.observations.push({invocationId:input.invocationId,unitId:unit.unitId,submitted:'unknown',examination:'unknown',outcome:'undetermined',findingRefs,evidenceRefs:[...(findingRefs.length&&r.evidence[0]?[r.evidence[0]]:[]),...(detailsRef?[detailsRef]:[])],limitations:['individual_coverage_not_verified',...(reported.has(path)?['native_path_reported']:[]),...(excluded.has(path)?['native_exclusion_reported']:[])]});
+      const nativeStates=unit.kind==='file'?statesByPath.get(path):undefined;
+      ledger.observations.push({invocationId:input.invocationId,unitId:unit.unitId,submitted:'unknown',examination:'unknown',outcome:'undetermined',findingRefs,evidenceRefs:[...(findingRefs.length&&r.evidence[0]?[r.evidence[0]]:[]),...(detailsRef?[detailsRef]:[])],limitations:['individual_coverage_not_verified',...(reported.has(path)?['native_path_reported']:[]),...(excluded.has(path)?['native_exclusion_reported']:[]),...[...(nativeStates??[])].map(state=>'native_file_'+state)]});
     }
     ledger.summary=deriveCoverageSummary(ledger);
     if(!validateCoverageLedger(ledger,verify))throw new Error('Invalid coverage matrix');
