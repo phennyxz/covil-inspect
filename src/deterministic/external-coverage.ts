@@ -75,9 +75,9 @@ export function extractNativeCoverage(id:InspectorId,bytes:Buffer,scope:Readonly
           for(const item of entry.results){
             const lib=object(item),name=token(lib?.component),version=token(lib?.version);
             if(!name||!version){result.limitations.push('library_identity_not_reported');continue;}
-            if(!Array.isArray(lib?.vulnerabilities))throw new Error('invalid_vulnerability_list');
+            if(lib?.vulnerabilities!==undefined&&!Array.isArray(lib.vulnerabilities))throw new Error('invalid_vulnerability_list');
             const vulnerabilities:string[]=[];
-            for(const raw of lib.vulnerabilities){
+            for(const raw of array(lib?.vulnerabilities)){
               const vulnerability=object(raw),ids=object(vulnerability?.identifiers);
               if(!vulnerability||vulnerability.identifiers!==undefined&&!ids)throw new Error('invalid_library_vulnerability');
               if(ids?.CVE!==undefined){if(!Array.isArray(ids.CVE)||!ids.CVE.every(v=>typeof v==='string'&&/^CVE-[0-9]{4}-[0-9]{4,}$/.test(v)))throw new Error('invalid_cve');vulnerabilities.push(...ids.CVE as string[]);}
