@@ -5,6 +5,7 @@ import type { EvidenceReference } from './contracts.js';
 export class EvidenceStore {
   private readonly items = new Map<string, Buffer>();
   private size = 0;
+  private readonly references = new Map<string, EvidenceReference>();
   constructor(private readonly maxBytes = 8 * 1024 * 1024) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new TypeError('Invalid evidence limit');
   }
@@ -16,12 +17,16 @@ export class EvidenceStore {
       this.items.set(sha256, Buffer.from(bytes));
       this.size += bytes.byteLength;
     }
-    return { sha256, bytes: bytes.byteLength, mediaType, private: true };
+    const reference: EvidenceReference = { sha256, bytes: bytes.byteLength, mediaType, private: true };
+    if (!this.references.has(sha256)) this.references.set(sha256, reference);
+    return { ...reference };
   }
   get(reference: EvidenceReference): Buffer {
     const value = this.items.get(reference.sha256);
     if (!value || reference.private !== true || value.length !== reference.bytes || createHash('sha256').update(value).digest('hex') !== reference.sha256) throw new Error('Evidence integrity failure');
     return Buffer.from(value);
   }
-  clear(): void { this.items.clear(); this.size = 0; }
+  /** Includes nested ledger fragments and complementary evidence, not only top-level references. */
+  listReferences(): EvidenceReference[] { return [...this.references.values()].map(reference => ({ ...reference })); }
+  clear(): void { this.items.clear(); this.references.clear(); this.size = 0; }
 }
