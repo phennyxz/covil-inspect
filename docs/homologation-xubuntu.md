@@ -7,7 +7,7 @@ Este roteiro é preparação, não registro de execução. Marque cada etapa som
 - Registrar versão/arquitetura do Xubuntu, Node e commit da release.
 - Conferir dependências/licenças das ferramentas e consultar `bash scripts/install-dependencies.sh <tool>` em modo plano.
 - Com autorização do operador, instalar/configurar as ferramentas e bases individualmente; nunca atualizar bases dentro do teste.
-- Rodar `npm ci`, lint, typecheck, testes e build; executar `bash scripts/install-desktop.sh` como plano e então `--apply`.
+- Rodar `npm ci`, lint, typecheck, testes e build; executar `bash scripts/install-desktop.sh --plan` como plano e então `bash scripts/install-desktop.sh` para aplicar.
 - Confirmar bind em `127.0.0.1`, CSP, CSRF, permissões XDG e ausência de escuta pública.
 
 ## 2. Diagnóstico e configuração

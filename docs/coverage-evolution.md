@@ -168,3 +168,7 @@ Correção de precisão: EvidenceStore usa por padrão 8 MiB agregados de bytes 
 ## Encerramento da especificação
 
 A proposta de desenho, critérios por inspetor e limites está pronta para revisão da gestão. Permanecem decisões de ratificação: identidade do ledger, precedência local, limites adicionais e regras impeditivas por ferramenta. Não confundir aprovação do desenho com alteração da política 1.2, aprovação de pacote ou homologação operacional. COV-001 deve começar por schema e testes de contrato, após ratificação, sem modificar adaptadores até aceite do contrato.
+
+## Complemento ratificado COV-004
+
+Os [critérios finais de cobertura externa](cov-004-acceptance.md) detalham o gate de evidência, classificação local e aceite limitado da etapa, sem alterar a política 1.2. As referências históricas de estado acima descrevem a revisão em que foram escritas; não são o estado atual.

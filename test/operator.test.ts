@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
@@ -152,10 +152,10 @@ test('operator history is private and interrupted runs are never recovered as co
   } finally { await rm(home, { recursive:true, force:true }); }
 });
 
-test('desktop installer defaults to a read-only plan and the install/uninstall scripts parse without sudo', async () => {
+test('desktop installer explicit read-only plan and the install/uninstall scripts parse without sudo', async () => {
   const home = await mkdtemp(join(tmpdir(), 'covil-install-plan-'));
   try {
-    const output = execFileSync('bash', ['scripts/install-desktop.sh'], { cwd:process.cwd(), env:{ ...process.env, HOME:home }, encoding:'utf8' });
+    const output = execFileSync('bash', ['scripts/install-desktop.sh','--plan'], { cwd:process.cwd(), env:{ ...process.env, HOME:home }, encoding:'utf8' });
     assert.match(output, /Plano somente leitura/);
     assert.equal(await access(join(home, '.local')).then(() => true, () => false), false);
     execFileSync('bash', ['-n', 'scripts/install-desktop.sh'], { cwd:process.cwd() });
@@ -169,20 +169,24 @@ test('desktop install, update and uninstall preserve XDG history and settings in
   const settings = join(env.XDG_CONFIG_HOME,'covil-inspect','settings.json');
   const history = join(env.XDG_DATA_HOME,'covil-inspect','operator','history','install-test.json');
   try {
+    const checkout=join(home,'checkout');
+    await mkdir(checkout);
+    for(const name of ['src','test','scripts','docs','package.json','package-lock.json','tsconfig.json']) await cp(join(process.cwd(),name),join(checkout,name),{recursive:true});
     await mkdir(join(env.XDG_CONFIG_HOME,'covil-inspect'),{recursive:true});
     await mkdir(join(env.XDG_DATA_HOME,'covil-inspect','operator','history'),{recursive:true});
     await writeFile(settings,'{"preserve":"settings"}\n'); await writeFile(history,'{"preserve":"history"}\n');
-    execFileSync('bash',['scripts/install-desktop.sh','--apply'],{cwd:process.cwd(),env,stdio:'pipe'});
+    execFileSync('bash',['scripts/install-desktop.sh'],{cwd:checkout,env,stdio:'pipe'});
     assert.equal((await stat(join(home,'.local','bin','covil-inspect'))).mode & 0o111,0o111);
     assert.match(await readFile(join(home,'.local','share','applications','org.covil.inspect.desktop'),'utf8'),/Name=COVIL Inspect/);
-    execFileSync('bash',['scripts/install-desktop.sh','--apply'],{cwd:process.cwd(),env,stdio:'pipe'});
+    execFileSync('bash',['scripts/install-desktop.sh','--keep-old'],{cwd:checkout,env,stdio:'pipe'});
+    assert.equal(JSON.parse(await readFile(join(home,'.local','opt','covil-inspect.old','node_modules','minimatch','package.json'),'utf8')).version,'11.0.10');
     assert.equal(await readFile(settings,'utf8'),'{"preserve":"settings"}\n');
     assert.equal(await readFile(history,'utf8'),'{"preserve":"history"}\n');
-    execFileSync('bash',['scripts/uninstall-desktop.sh'],{cwd:process.cwd(),env,input:'REMOVER\n',stdio:'pipe'});
+    execFileSync('bash',['scripts/uninstall-desktop.sh'],{cwd:checkout,env,input:'REMOVER\n',stdio:'pipe'});
     assert.equal(await access(join(home,'.local','opt','covil-inspect')).then(()=>true,()=>false),false);
     assert.equal(await readFile(settings,'utf8'),'{"preserve":"settings"}\n');
     assert.equal(await readFile(history,'utf8'),'{"preserve":"history"}\n');
-    execFileSync('bash',['scripts/uninstall-desktop.sh','--remove-data'],{cwd:process.cwd(),env,input:'REMOVER\nAPAGAR-DADOS\n',stdio:'pipe'});
+    execFileSync('bash',['scripts/uninstall-desktop.sh','--remove-data'],{cwd:checkout,env,input:'REMOVER\nAPAGAR-DADOS\n',stdio:'pipe'});
     assert.equal(await access(join(home,'.local','share','covil-inspect')).then(()=>true,()=>false),false);
     assert.equal(await access(join(home,'.config','covil-inspect')).then(()=>true,()=>false),false);
   } finally { await rm(home,{recursive:true,force:true}); }

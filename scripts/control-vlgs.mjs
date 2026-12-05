@@ -52,7 +52,7 @@ function buildZip(entries) {
   return Buffer.concat([...local, centralBytes, eocd]);
 }
 
-function createControl(spec) {
+export function createControl(spec) {
   const id = spec.id.toLowerCase();
   const payload = new Map([
     ['manifest.json', json({ schemaVersion: '0.1', id: `org.covil.${id}`, name: spec.title, version: '1.0.0', entry: 'index.html', runtime: 'web', display: { mode: 'emulator', orientation: 'portrait', aspectRatio: '4:3' }, input: { actions: [] }, capabilities: { required: [], optional: [] } })],

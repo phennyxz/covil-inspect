@@ -189,7 +189,7 @@ export class OperatorRuntime {
       } }));
     const round = pipeline.deterministicRound;
     if (round) {
-      for (const result of round.results) for (const reference of result.evidence) await this.store.saveEvidence(input.id, reference, round.evidenceStore.get(reference));
+      for (const reference of round.evidenceStore.listReferences()) await this.store.saveEvidence(input.id, reference, round.evidenceStore.get(reference));
     }
     const opinion = pipeline.opinion;
     const privateSource: StoredProvenance = { ingestion, deterministicRound: snapshotRound(round), ...(pipeline.contextualAnalysis ? { contextualAnalysis: pipeline.contextualAnalysis } : {}),
@@ -208,7 +208,8 @@ export class OperatorRuntime {
       const original = await readQuarantine(this.store.paths.quarantine, receipt);
       const validatedFiles = await readZip(original);
       const evidence = await import('../deterministic/evidence-store.js').then(({ EvidenceStore }) => new EvidenceStore());
-      for (const result of source.deterministicRound.results) for (const reference of result.evidence) {
+      const references = new Map([...record.evidence, ...source.deterministicRound.results.flatMap(result => result.evidence)].map(reference => [reference.sha256, reference]));
+      for (const reference of references.values()) {
         const bytes = await this.store.getEvidence(record.id, reference.sha256);
         if (bytes.length !== reference.bytes) throw new Error('opinion_evidence_size_mismatch');
         evidence.put(bytes, reference.mediaType);

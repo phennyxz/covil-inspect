@@ -21,6 +21,13 @@ export function osvScanArgv(): string[] {
   return ['scan', 'source', '--data-source=native', '--offline', '--offline-vulnerabilities', '--all-packages', '--allow-no-lockfiles', '--format=json', '/input'];
 }
 
+export function retireScanArgv(): string[] {
+  return ['--path', '/input', '--jsrepo', '/db/jsrepository.json', '--outputformat', 'json', '--exitwith', '0', '--nocache', '--verbose'];
+}
+export function semgrepScanArgv(): string[] {
+  return ['scan', '--config=/rules/semgrep.yml', '--metrics=off', '--json', '--no-git-ignore', '--disable-version-check', '--jobs=1', '--verbose', '/input'];
+}
+
 export function gitleaksScanArgv(): string[] {
   return ['dir', '--redact=100', '--report-format=json', '--report-path=-', '--no-banner', '--no-color', '/input'];
 }
@@ -59,8 +66,8 @@ export async function runScan(request: ScanRequest, signal?: AbortSignal, budget
   else if (request.kind === 'yara') args.push('/usr/bin/yara', '--recursive', '--no-follow-symlinks', '--disable-console-logs', '/rules/rules.yar', '/input');
   else if (request.kind === 'osv-scanner') args.push('/usr/bin/osv-scanner', ...osvScanArgv());
   else if (request.kind === 'gitleaks') args.push('/usr/bin/gitleaks', ...gitleaksScanArgv());
-  else if (request.kind === 'retirejs') args.push(nodeRuntime().executable, RETIRE_CLI_PATH, '--path', '/input', '--jsrepo', '/db/jsrepository.json', '--outputformat', 'json', '--exitwith', '0', '--nocache');
-  else args.push('/usr/bin/semgrep', 'scan', '--config=/rules/semgrep.yml', '--metrics=off', '--json', '--no-git-ignore', '--disable-version-check', '/input');
+  else if (request.kind === 'retirejs') args.push(nodeRuntime().executable, RETIRE_CLI_PATH, ...retireScanArgv());
+  else args.push('/usr/bin/semgrep', ...semgrepScanArgv());
   return new Promise(resolve => {
     const child = spawn('/usr/bin/prlimit', args, { shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: '/usr/bin', LANG: 'C.UTF-8' } });
     child.once('spawn',()=>{if(operationId)activity?.launcherStarted(operationId);});

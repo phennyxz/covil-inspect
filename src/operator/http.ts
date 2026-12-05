@@ -216,7 +216,7 @@ async function routeApi(request: IncomingMessage, response: ServerResponse, path
       else if (checkpointFailed) { record.state = 'failed'; record.failureCode = 'operator_checkpoint_failed'; }
       record.opinion = output.opinion; record.privateSource = output.privateSource;
       record.objectSha256 = output.opinion.objectSha256; record.inspectorSummaries = output.inspectorSummaries.map(result => ({ inspector:result.inspector, version:result.version, state:result.status, durationMs:Math.round(result.durationMs), exitCode:result.exitCode ?? null, findings:result.findings.length, coverage:result.coverage, limitations:result.limitations, evidence:result.evidence }));
-      record.evidence = output.inspectorSummaries.flatMap(result => result.evidence.map(({ sha256, bytes, mediaType }) => ({ sha256, bytes, mediaType })));
+      record.evidence = (output.evidenceStore?.listReferences() ?? output.inspectorSummaries.flatMap(result => result.evidence)).map(({ sha256, bytes, mediaType }) => ({ sha256, bytes, mediaType }));
       record.stages.push({ at:new Date().toISOString(), stage:'inspection', state:output.state }); await store.saveRun(record);
     }).catch(async error => {
       await checkpointQueue.catch(() => undefined);

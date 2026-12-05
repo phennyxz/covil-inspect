@@ -17,7 +17,8 @@
     "controls:check": "bash scripts/run-control-battery.sh",
     "cognitive": "npm run build && node scripts/run-cognitive-battery.mjs",
     "cognitive:compare": "npm run build && node scripts/compare-cognitive-battery.mjs",
-    "vertex:focused-diagnostic": "npm run build && node scripts/vertex-focused-diagnostic.mjs"
+    "vertex:focused-diagnostic": "npm run build && node scripts/vertex-focused-diagnostic.mjs",
+    "coverage:controls": "bash scripts/run-coverage-controls.sh"
   },
   "devDependencies": {
     "@types/node": "22.20.5",
@@ -35,5 +36,8 @@
     "retire": "6.1.2",
     "typescript": "6.0.3",
     "yauzl": "3.4.0"
+  },
+  "overrides": {
+    "minimatch": "11.0.10"
   }
 }
