@@ -12,7 +12,7 @@ As ferramentas ClamAV, YARA, OSV-Scanner, Gitleaks, Retire.js, Semgrep e o runti
 
 ## Configuração integrada
 
-Em um checkout confiável, execute `bash scripts/setup-local.sh` para visualizar o plano e `bash scripts/setup-local.sh --apply` para preparar dependências npm, build, seis inspetores, bases e aplicativo. Execute como usuário comum; os instaladores individuais podem solicitar sudo. Não altera fontes APT nem atualiza feeds existentes explicitamente. Se uma etapa de provisionamento falhar, o aplicativo anterior permanece instalado; alterações já feitas nas dependências e bases não são revertidas. ClamAV requer bases FreshClam disponíveis e Semgrep requer Python 3.12 em x86_64. Versões incompatíveis são recusadas pelos instaladores existentes. O diagnóstico final não certifica operação real.
+Em um checkout confiável, execute `bash scripts/setup-local.sh --plan` para visualizar o plano e `bash scripts/setup-local.sh` para preparar dependências npm, build, seis inspetores, bases e aplicativo. Execute como usuário comum; os instaladores individuais podem solicitar sudo. Não altera fontes APT nem atualiza feeds existentes explicitamente. Se uma etapa de provisionamento falhar, o aplicativo anterior permanece instalado; alterações já feitas nas dependências e bases não são revertidas. ClamAV requer bases FreshClam disponíveis e Semgrep requer Python 3.12 em x86_64. Versões incompatíveis são recusadas pelos instaladores existentes. O diagnóstico final não certifica operação real.
 
 Para instalação assistida interativa, execute `bash scripts/setup-local.sh --assist`. O assistente apresenta o plano, solicita confirmação antes de alterar o sistema e identifica as cinco etapas. Cancelar não instala nada. O modo `--apply` continua disponível para automação. Gemini e CA permanecem opcionais e devem ser configurados nas preferências do aplicativo.
 
@@ -26,20 +26,20 @@ npm run lint
 npm run typecheck
 npm test
 npm run build
-bash scripts/install-desktop.sh
+bash scripts/install-desktop.sh --plan
 ```
 
 O último comando é somente planejamento. Após revisar os caminhos e a versão Node exibidos:
 
 ```bash
-bash scripts/install-desktop.sh --apply
+bash scripts/install-desktop.sh
 ```
 
 Instala apenas no usuário atual em `~/.local/opt/covil-inspect`, `~/.local/bin` e `~/.local/share/applications`. Não usa `sudo`, não instala dependências do sistema e não remove scanners. O atalho aparece no menu de aplicativos; a execução abre um servidor efêmero em `127.0.0.1` e mantém o terminal aberto para diagnóstico. O usuário pode também executar `~/.local/bin/covil-inspect desktop --no-open` e abrir o endereço impresso manualmente.
 
 ## Atualização
 
-Atualize o checkout por procedimento Git normal, confira o commit e a origem, rode validações e build. Então execute novamente `bash scripts/install-desktop.sh --apply`. A atualização não remove configuração nem dados XDG; não há atualização automática.
+Atualize o checkout por procedimento Git normal, confira o commit e a origem, rode validações e build. Então execute novamente `bash scripts/install-desktop.sh`. A atualização não remove configuração nem dados XDG; não há atualização automática.
 
 ## Desinstalação
 
@@ -67,3 +67,7 @@ Os dados podem conter o VLG original e evidências privadas. Faça backup local 
 ## Atualização segura
 
 Encadeie build e instalação com && para não instalar após falha de compilação. O instalador isolado ainda não comprova que dist corresponde ao checkout atual. Diagnósticos CA e Vertex estão descritos no [manual](operator-manual.md); não substituem testes operacionais [COV](coverage-evolution.md).
+
+### Instalação e atualização automáticas
+
+Sem flags, `setup-local.sh` e `install-desktop.sh` instalam ou atualizam conforme a presença da instalação ativa. `--plan` é somente leitura; `--apply` permanece como alias de compatibilidade. `--keep-old` conserva a instalação imediatamente anterior em `~/.local/opt/covil-inspect.old` somente se manifesto, lockfile e dependência instalada confirmarem o baseline minimatch 11.0.10. Uma instalação antiga sem esse baseline não é preservada. O histórico e as preferências permanecem nos diretórios XDG existentes. A cópia anterior não recebe launcher separado nem restauração automática. O instalador desktop executa npm ci --ignore-scripts, confere as versões e refaz o build antes de substituir o aplicativo; inclui o lockfile na distribuição. A versão 11.0.10 refere-se à dependência minimatch, não à versão do COVIL Inspect.
