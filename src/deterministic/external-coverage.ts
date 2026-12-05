@@ -5,7 +5,7 @@ export interface DomainUnit {kind:'dependency'|'library';path:string;name:string
 export interface NativeCoverageDetails {units:DomainUnit[];reportedFiles:string[];excludedFiles:string[];rules:string[];limitations:string[]}
 const object=(value:unknown):Record<string,unknown>|undefined=>value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
 const array=(value:unknown):unknown[]=>Array.isArray(value)?value:[];
-const token=(value:unknown):string|undefined=>typeof value==='string'&&value.length>0&&value.length<=512&&!/[\u0000-\u001f\u007f]/.test(value)?value:undefined;
+const token=(value:unknown):string|undefined=>typeof value==='string'&&value.length>0&&value.length<=256&&!/[\u0000-\u001f\u007f]/.test(value)?value:undefined;
 function path(value:unknown,scope:ReadonlySet<string>):string|undefined{
   if(typeof value!=='string')return undefined;
   const local=value.startsWith('/input/')?value.slice(7):value.startsWith('input/')?value.slice(6):value;
@@ -18,12 +18,17 @@ export function extractNativeCoverage(id:InspectorId,bytes:Buffer,scope:Readonly
   const add=(unit:DomainUnit)=>{
     const key=JSON.stringify([unit.kind,unit.path,unit.ecosystem,unit.name,unit.version]);
     const old=units.get(key);
-    if(old){old.vulnerabilities=[...new Set([...old.vulnerabilities,...unit.vulnerabilities])].slice(0,1024);return;}
+    if(old){old.vulnerabilities=[...new Set([...old.vulnerabilities,...unit.vulnerabilities])];if(old.vulnerabilities.length>1024)throw new Error('vulnerability_limit');return;}
     if(units.size>=4096)throw new Error('domain_unit_limit');
     units.set(key,unit);
   };
   try{
-    if(id==='gitleaks')throw new Error('sanitized_findings_only');
+    if(id==='gitleaks'){
+      const data=strictJson(bytes);
+      if(!Array.isArray(data))throw new Error('invalid_sanitized_findings');
+      for(const raw of data){const entry=object(raw),p=path(object(entry?.location)?.path,scope);if(!p||entry?.kind!=='secret-indicator'||entry.value!=='secret detected')throw new Error('invalid_sanitized_findings');reported.add(p);}
+      result.reportedFiles=[...reported];result.limitations.push('gitleaks_filters_and_rule_execution_not_verified');return result;
+    }
     if(id==='clamav'||id==='yara'){
       const lines=new TextDecoder('utf-8',{fatal:true}).decode(bytes).split('\n').filter(Boolean);
       for(const line of lines){
@@ -36,6 +41,7 @@ export function extractNativeCoverage(id:InspectorId,bytes:Buffer,scope:Readonly
       }
     }else{
       const data=strictJson(bytes),root=object(data);
+      if(id==='osv-scanner'&&!Array.isArray(root?.results)||id==='retirejs'&&!Array.isArray(data)&&!Array.isArray(root?.data)||id==='semgrep'&&!Array.isArray(root?.results))throw new Error('invalid_native_report');
       if(id==='osv-scanner'){
         for(const raw of array(root?.results)){
           const entry=object(raw),p=path(object(entry?.source)?.path,scope);
@@ -68,6 +74,7 @@ export function extractNativeCoverage(id:InspectorId,bytes:Buffer,scope:Readonly
         if(array(root?.errors).length)result.limitations.push('native_analysis_errors_reported');
       }
     }
+    if([...reported].some(p=>excluded.has(p)))throw new Error('conflicting_native_scope');
     if(rules.size>1024)throw new Error('native_rule_limit');
     result.units=[...units.values()];result.reportedFiles=[...reported];result.excludedFiles=[...excluded];result.rules=[...rules];
   }catch{result.limitations.push('native_metadata_unavailable_or_invalid');}
