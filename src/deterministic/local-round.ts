@@ -14,6 +14,8 @@ import { withMaterializedFiles } from './materialize.js';
 import { inspectYara, type YaraRules } from './yara.js';
 import { inspectGitleaks, inspectOsvScanner, inspectRetireJs, inspectSemgrep, type ExternalToolConfig } from './external-adapters.js';
 import { InspectionBudget } from './budget.js';
+import { CoverageMatrix } from './coverage-matrix.js';
+import { CoverageFragmentStore } from './coverage-fragments.js';
 import { attachCoverageAudit } from './coverage-audit.js';
 
 export interface LocalRound {
@@ -58,11 +60,19 @@ export async function analyzeReadyObject(result: IngestionResult, quarantineDire
   if (options.onlyPaths && (!selected || options.onlyPaths.length < 1 || options.onlyPaths.length > 12 || new Set(options.onlyPaths).size !== options.onlyPaths.length || options.onlyPaths.some(path => !files.has(path)))) throw new Error('invalid_inspector_scope');
   const selectedFiles = options.onlyPaths ? new Map(options.onlyPaths.map(path => [path, files.get(path)!])) : files;
   const initialRoundId=randomUUID();
-  const attachActivity=(inspected:InspectorResult,roundId:string,invocationId:string,previous:Set<string>):InspectorResult=>{
+  const matrix=options.inspectionId&&result.evidence?new CoverageMatrix(options.inspectionId,result.receipt.sha256,result.evidence.inventorySha256,files,evidenceStore):undefined;
+  const fragments=new CoverageFragmentStore(evidenceStore);
+  const attachActivity=(inspected:InspectorResult,roundId:string,invocationId:string,previous:Set<string>,startedAt:string,scope:readonly string[]):InspectorResult=>{
     const operations=budget.activity.snapshot().filter(item=>!previous.has(item.operationId)&&item.inspectorId===inspected.inspector);
     try {
       const evidence=evidenceStore.put(Buffer.from(JSON.stringify({schemaVersion:'covil.activity/0.1',inspectionId:options.inspectionId??null,objectSha256:result.receipt.sha256,roundId,invocationId,inspectorId:inspected.inspector,operations})),'application/json');
-      return {...inspected,evidence:[...inspected.evidence,evidence]};
+      const recorded={...inspected,evidence:[...inspected.evidence,evidence]};
+      if(!matrix)return recorded;
+      try {
+        const ledger=matrix.append({roundId,kind:roundId===initialRoundId?'initial':'complementary',invocationId,startedAt,endedAt:new Date().toISOString(),scope,result:recorded,operations,activityEvidence:evidence});
+        const index=fragments.publish(ledger);
+        return {...recorded,evidence:[...recorded.evidence,index]};
+      } catch {return {...recorded,limitations:[...recorded.limitations,'coverage_matrix_unavailable']};}
     } catch { return {...inspected,limitations:[...inspected.limitations,'activity_evidence_unavailable']}; }
   };
   const previousOperations=()=>new Set(budget.activity.snapshot().map(item=>item.operationId));
@@ -71,8 +81,8 @@ export async function analyzeReadyObject(result: IngestionResult, quarantineDire
     const inspectors: InspectorResult[] = [];
     const runExternal = async (inspector: InspectorId, run: () => Promise<InspectorResult>) => {
       options.onInspectorObservation?.({ inspector, state: 'started' });
-      const previous=previousOperations(),invocationId=randomUUID();
-      const inspected = attachActivity(attachCoverageAudit(await run(), selectedFiles, evidenceStore),initialRoundId,invocationId,previous);
+      const previous=previousOperations(),invocationId=randomUUID(),startedAt=new Date().toISOString();
+      const inspected = attachActivity(attachCoverageAudit(await run(), selectedFiles, evidenceStore),initialRoundId,invocationId,previous,startedAt,[...selectedFiles.keys()]);
       inspectors.push(inspected);
       options.onInspectorObservation?.({ inspector, state: 'completed', result: inspected });
     };
@@ -93,24 +103,24 @@ export async function analyzeReadyObject(result: IngestionResult, quarantineDire
     try { const value=run(); budget.activity.finish(id,'completed'); return value; }
     catch(error) { budget.activity.finish(id,'failed',null,'internal_analysis_failed'); throw error; }
   };
-  const previousAst=previousOperations();
+  const previousAst=previousOperations(),astStartedAt=new Date().toISOString();
   const startedAst = performance.now();
   const capabilityAnalysis = runInternal('covil-ast',()=>analyzeCapabilities(selectedFiles, declared));
   const astDuration = performance.now() - startedAst;
   if (!selected || selected === 'covil-ast') {
     const inspected: InspectorResult = { inspector: 'covil-ast', version: `1.1.0;typescript=${ts.version};parse5=8.1.1`, status: 'partial', inputSha256: result.receipt.sha256, configurationSha256: LOCAL_CONFIG_SHA256, rulesSha256: AST_RULES_SHA256, observedAt, durationMs: astDuration, findings: capabilityAnalysis.findings, coverage: { ...capabilityAnalysis.coverage, basis: 'submitted-files' }, limitations: capabilityAnalysis.limitations, evidence: [] };
-    const audited = attachActivity(attachCoverageAudit(inspected, selectedFiles, evidenceStore),initialRoundId,randomUUID(),previousAst);
+    const audited = attachActivity(attachCoverageAudit(inspected, selectedFiles, evidenceStore),initialRoundId,randomUUID(),previousAst,astStartedAt,[...selectedFiles.keys()]);
     results.push(audited);
     options.onInspectorObservation?.({ inspector: 'covil-ast', state: 'completed', result: audited });
   }
   if (!selected || selected === 'text') options.onInspectorObservation?.({ inspector: 'text', state: 'started' });
-  const previousText=previousOperations();
+  const previousText=previousOperations(),textStartedAt=new Date().toISOString();
   const startedText = performance.now();
   const textAnalysis = runInternal('text',()=>analyzeText(selectedFiles));
   const textDuration = performance.now() - startedText;
   if (!selected || selected === 'text') {
     const inspected: InspectorResult = { inspector: 'text', version: TEXT_DICTIONARY_VERSION, status: 'partial', inputSha256: result.receipt.sha256, configurationSha256: LOCAL_CONFIG_SHA256, rulesSha256: TEXT_RULES_SHA256, observedAt, durationMs: textDuration, findings: textAnalysis.findings, coverage: { ...textAnalysis.coverage, basis: 'submitted-files' }, limitations: textAnalysis.limitations, evidence: [] };
-    const audited = attachActivity(attachCoverageAudit(inspected, selectedFiles, evidenceStore),initialRoundId,randomUUID(),previousText);
+    const audited = attachActivity(attachCoverageAudit(inspected, selectedFiles, evidenceStore),initialRoundId,randomUUID(),previousText,textStartedAt,[...selectedFiles.keys()]);
     results.push(audited);
     options.onInspectorObservation?.({ inspector: 'text', state: 'completed', result: audited });
   }
@@ -139,9 +149,9 @@ export async function analyzeReadyObject(result: IngestionResult, quarantineDire
     }, budget, active);
   };
   const runAdditionalInspector:LocalRound['runAdditionalInspector']=async(inspector,paths)=>{
-    const previous=previousOperations(),roundId=randomUUID(),invocationId=randomUUID();
+    const previous=previousOperations(),roundId=randomUUID(),invocationId=randomUUID(),startedAt=new Date().toISOString();
     const inspected=await runAdditionalInspectorRaw(inspector,paths);
-    return attachActivity(inspected,roundId,invocationId,previous);
+    return attachActivity(inspected,roundId,invocationId,previous,startedAt,paths);
   };
   return { status: 'partial', inspectionId: options.inspectionId ?? null, objectSha256: result.receipt.sha256, capabilityAnalysis, textAnalysis, dictionaryVersion: TEXT_DICTIONARY_VERSION, results, evidenceStore,
     limitations: ['cache_reuse_disabled_until_completed_results_include_reusable_evidence', 'tool_coverage_is_partial_without_per_file_accounting'], get budget() { return budget.snapshot(); }, get activity() { return budget.activity.snapshot(); }, validatedFiles: files, runAdditionalInspector };
