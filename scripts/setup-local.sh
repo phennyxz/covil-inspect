@@ -34,9 +34,8 @@ if [[ $(id -u) -eq 0 ]]; then
   printf '%s\n' 'Execute como usuário comum, não com sudo.' >&2
   exit 2
 fi
-printf '%s\n' '[1/5] Dependências npm e build'
+printf '%s\n' '[1/5] Dependências npm'
 npm ci --ignore-scripts
-npm run build
 printf '%s\n' '[2/5] Inspetores'
 failed=0
 for tool in "${tools[@]}"; do
