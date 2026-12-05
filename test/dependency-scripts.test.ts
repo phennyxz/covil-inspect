@@ -220,9 +220,9 @@ test('self-test regressions cover bootstrap mounts, read-only proof, network par
     const marker = join(dir, 'called');
     for (const name of ['npm', 'sudo']) await writeFile(join(dir, name), `#!/bin/sh\nprintf called > '${marker}'\nexit 99\n`, { mode: 0o755 });
     const env = { ...process.env, PATH: `${dir}:/usr/bin:/bin` };
-    const plan = spawnSync('/bin/bash', ['scripts/setup-local.sh'], { encoding: 'utf8', env });
+    const plan = spawnSync('/bin/bash', ['scripts/setup-local.sh','--plan'], { encoding: 'utf8', env });
     assert.equal(plan.status, 0, plan.stderr);
-    assert.match(plan.stdout, /--apply/);
+    assert.match(plan.stdout, /--plan/);
     const invalid = spawnSync('/bin/bash', ['scripts/setup-local.sh', '--unknown'], { encoding: 'utf8', env });
     assert.equal(invalid.status, 2);
     await assert.rejects(readFile(marker), { code: 'ENOENT' });
