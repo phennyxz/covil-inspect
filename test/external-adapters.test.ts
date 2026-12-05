@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gitleaksExitStatusConsistent, parseGitleaksOutput, parseOsvOutput, parseRetireOutput, parseSemgrepOutput, sanitizeGitleaksJson } from '../src/deterministic/external-adapters.js';
 import { InspectionBudget } from '../src/deterministic/budget.js';
-import { gitleaksScanArgv, osvScanArgv, runScan } from '../src/deterministic/executor.js';
+import { gitleaksScanArgv, osvScanArgv, retireScanArgv, semgrepScanArgv, runScan } from '../src/deterministic/executor.js';
 import { isNamespaceSetupFailure } from '../src/deterministic/sandbox-failure.js';
 import { classifyProcessFailure, sanitizeSemgrepProbeDiagnostic } from '../src/deterministic/failure-diagnostic.js';
 import { MAX_TRUSTED_RULES_BYTES } from '../src/deterministic/yara.js';
@@ -158,4 +158,21 @@ test('aggregate byte and entry budgets enforce the approved HOM-002 limits', () 
   assert.throws(() => budget.chargeExpandedBytes(1, 0), /inspection_expanded_budget/);
   budget.chargeMaterializedBytes(256 * 1024 * 1024);
   assert.throws(() => budget.chargeMaterializedBytes(1), /inspection_materialization_budget/);
+});
+
+test('Retire verbose reports identified clean libraries without vulnerability findings',()=>{
+  const native=json({data:[{file:'/input/assets/cow (1).js',results:[{component:'example',version:'2.0.0',detection:'filename',vulnerabilities:[]}]}],errors:[]});
+  assert.deepEqual(parseRetireOutput(native,paths),{valid:true,findings:[]});
+  assert.ok(retireScanArgv().includes('--verbose'));
+  assert.ok(retireScanArgv().includes('--nocache'));
+});
+test('OSV all-packages report accepts clean dependency identity but rejects missing identity',()=>{
+  const result=(pkg:unknown)=>json({results:[{source:{path:'/input/deps/package-lock.json'},packages:[pkg]}]});
+  assert.deepEqual(parseOsvOutput(result({package:{name:'example',version:'2.0.0',ecosystem:'npm'}}),paths),{valid:true,findings:[]});
+  assert.equal(parseOsvOutput(result({package:{name:'example'}}),paths).valid,false);
+});
+test('Semgrep verbose execution uses single job and local rules only',()=>{
+  const args=semgrepScanArgv();
+  for(const flag of ['--jobs=1','--verbose','--metrics=off','--disable-version-check','--config=/rules/semgrep.yml'])assert.ok(args.includes(flag));
+  assert.equal(args.at(-1),'/input');
 });
